@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { prisma } from "../lib/prisma";
 import { requireAuth, requireCompany, requireRole } from "../middleware/auth";
-import { asyncHandler } from "../middleware/errorHandler";
+import { asyncHandler, AppError } from "../middleware/errorHandler";
 
 const router = Router();
 router.use(requireAuth, requireCompany);
@@ -67,6 +67,189 @@ router.get(
       paymentsByMethod,
       sales,
       purchaseList: purchases,
+    });
+  })
+);
+
+// ---------------------------------------------------------------------------------------------
+// DETTES : qui doit combien à l'entreprise (clients) et à qui l'entreprise doit (fournisseurs)
+// ---------------------------------------------------------------------------------------------
+router.get(
+  "/debts",
+  requireRole("PROPRIETAIRE", "GERANT", "COMPTABLE"),
+  asyncHandler(async (req, res) => {
+    const companyId = companyFilter(req);
+    const [customers, suppliers] = await Promise.all([
+      prisma.customer.findMany({
+        where: { companyId, balance: { gt: 0.005 } },
+        select: { id: true, name: true, phone: true, balance: true },
+        orderBy: { balance: "desc" },
+      }),
+      prisma.supplier.findMany({
+        where: { companyId, balance: { gt: 0.005 } },
+        select: { id: true, name: true, phone: true, balance: true },
+        orderBy: { balance: "desc" },
+      }),
+    ]);
+
+    // Ancienneté : date de la plus ancienne vente non soldée, et du dernier paiement reçu / effectué
+    const customerIds = customers.map((c) => c.id);
+    const supplierIds = suppliers.map((s) => s.id);
+    const [unpaidSales, custPayments, supPayments, purchasesUnpaid] = await Promise.all([
+      prisma.sale.findMany({
+        where: { companyId, customerId: { in: customerIds }, type: "VENTE", status: "VALIDEE" },
+        select: { customerId: true, createdAt: true, totalAmount: true, paidAmount: true },
+        orderBy: { createdAt: "asc" },
+      }),
+      prisma.customerPayment.groupBy({ by: ["customerId"], where: { customerId: { in: customerIds } }, _max: { createdAt: true } }),
+      prisma.supplierPayment.groupBy({ by: ["supplierId"], where: { supplierId: { in: supplierIds } }, _max: { createdAt: true } }),
+      prisma.purchase.findMany({
+        where: { companyId, supplierId: { in: supplierIds } },
+        select: { supplierId: true, createdAt: true, totalAmount: true, paidAmount: true },
+        orderBy: { createdAt: "asc" },
+      }),
+    ]);
+    const oldestSale = new Map<string, Date>();
+    for (const s of unpaidSales) {
+      if (s.customerId && s.totalAmount - s.paidAmount > 0.005 && !oldestSale.has(s.customerId)) oldestSale.set(s.customerId, s.createdAt);
+    }
+    const oldestPurchase = new Map<string, Date>();
+    for (const p of purchasesUnpaid) {
+      if (p.supplierId && p.totalAmount - p.paidAmount > 0.005 && !oldestPurchase.has(p.supplierId)) oldestPurchase.set(p.supplierId, p.createdAt);
+    }
+    const lastCust = new Map(custPayments.map((r) => [r.customerId, r._max.createdAt] as [string, Date | null]));
+    const lastSup = new Map(supPayments.map((r) => [r.supplierId, r._max.createdAt] as [string, Date | null]));
+
+    res.json({
+      customers: customers.map((c) => ({ ...c, since: oldestSale.get(c.id) ?? null, lastPaymentAt: lastCust.get(c.id) ?? null })),
+      suppliers: suppliers.map((s) => ({ ...s, since: oldestPurchase.get(s.id) ?? null, lastPaymentAt: lastSup.get(s.id) ?? null })),
+      totalCustomers: customers.reduce((sum, c) => sum + c.balance, 0),
+      totalSuppliers: suppliers.reduce((sum, s) => sum + s.balance, 0),
+    });
+  })
+);
+
+// ---------------------------------------------------------------------------------------------
+// JOURNAL DU JOUR : tout ce qui s'est passé sur une journée (le client envoie le début et la fin
+// de SA journée locale en ISO, pour éviter tout décalage d'heure).
+// ---------------------------------------------------------------------------------------------
+router.get(
+  "/daily",
+  requireRole("PROPRIETAIRE", "GERANT", "COMPTABLE"),
+  asyncHandler(async (req, res) => {
+    const companyId = companyFilter(req);
+    const { from, to } = req.query as Record<string, string>;
+    const start = new Date(from);
+    const end = new Date(to);
+    if (isNaN(start.getTime()) || isNaN(end.getTime()) || end <= start || end.getTime() - start.getTime() > 3 * 24 * 3600 * 1000) {
+      throw new AppError("Période invalide.", 400);
+    }
+    const range = { gte: start, lt: end };
+
+    const [sales, purchases, expenses, custPayments, supPayments, deliveries, salePayments] = await Promise.all([
+      prisma.sale.findMany({
+        where: { companyId, createdAt: range },
+        orderBy: { createdAt: "asc" },
+        select: {
+          id: true, number: true, deliveryNumber: true, type: true, status: true, totalAmount: true, paidAmount: true, createdAt: true,
+          customer: { select: { name: true } }, user: { select: { name: true } },
+          items: { select: { quantity: true, unit: true, product: { select: { name: true } } } },
+        },
+      }),
+      prisma.purchase.findMany({
+        where: { companyId, createdAt: range },
+        orderBy: { createdAt: "asc" },
+        select: { id: true, number: true, totalAmount: true, paidAmount: true, createdAt: true, supplier: { select: { name: true } } },
+      }),
+      prisma.expense.findMany({ where: { companyId, createdAt: range }, orderBy: { createdAt: "asc" } }),
+      prisma.customerPayment.findMany({
+        where: { customer: { companyId }, createdAt: range },
+        orderBy: { createdAt: "asc" },
+        select: { id: true, amount: true, method: true, createdAt: true, customer: { select: { name: true } } },
+      }),
+      prisma.supplierPayment.findMany({
+        where: { supplier: { companyId }, createdAt: range },
+        orderBy: { createdAt: "asc" },
+        select: { id: true, amount: true, method: true, createdAt: true, purchaseId: true, supplier: { select: { name: true } } },
+      }),
+      prisma.delivery.findMany({
+        where: { companyId, createdAt: range },
+        orderBy: { createdAt: "asc" },
+        select: { id: true, userName: true, createdAt: true, sale: { select: { number: true, deliveryNumber: true } }, lines: { select: { quantity: true } } },
+      }),
+      prisma.salePayment.findMany({
+        where: { companyId, sale: { type: "VENTE", status: "VALIDEE" }, createdAt: range },
+        select: { method: true, amount: true },
+      }),
+    ]);
+
+    const valid = sales.filter((s) => s.type === "VENTE" && s.status === "VALIDEE");
+    const revenue = valid.reduce((s, x) => s + x.totalAmount, 0);
+
+    // Encaissements du jour par mode : paiements à la vente + dettes clients encaissées
+    // (anciennes ventes sans détail de paiement : un seul montant, classé en « Non détaillé »)
+    const cash = new Map<string, number>();
+    const addCash = (m: string, a: number) => cash.set(m, (cash.get(m) || 0) + a);
+    for (const p of salePayments) addCash(p.method, p.amount);
+    // Ancien format : ventes sans lignes de paiement mais avec un montant payé
+    const legacy = await prisma.sale.findMany({
+      where: { companyId, type: "VENTE", status: "VALIDEE", createdAt: range, salePayments: { none: {} }, paidAmount: { gt: 0 } },
+      select: { paymentMethod: true, paidAmount: true },
+    });
+    for (const l of legacy) addCash(l.paymentMethod, l.paidAmount);
+    const soldOnSale = [...cash.values()].reduce((a, b) => a + b, 0);
+    for (const p of custPayments) addCash(p.method, p.amount);
+    const debtCollected = custPayments.reduce((s, p) => s + p.amount, 0);
+
+    const newCustomerDebt = valid.reduce((s, x) => s + Math.max(x.totalAmount - x.paidAmount, 0), 0);
+    const purchasesTotal = purchases.reduce((s, p) => s + p.totalAmount, 0);
+    const expensesTotal = expenses.reduce((s, e) => s + e.amount, 0);
+    const supplierPaid = supPayments.reduce((s, p) => s + p.amount, 0);
+
+    // Espèces en caisse sur la journée : encaissé en espèces - dépenses - paiements fournisseurs en espèces
+    const cashIn = cash.get("ESPECES") || 0;
+    const cashOutSuppliers = supPayments.filter((p) => p.method === "ESPECES").reduce((s, p) => s + p.amount, 0);
+    const cashBalance = cashIn - expensesTotal - cashOutSuppliers;
+
+    // Totaux par caissier
+    const byUser = new Map<string, { count: number; total: number; unpaid: number }>();
+    for (const s of valid) {
+      const k = s.user?.name ?? "—";
+      const cur = byUser.get(k) ?? { count: 0, total: 0, unpaid: 0 };
+      cur.count += 1;
+      cur.total += s.totalAmount;
+      cur.unpaid += Math.max(s.totalAmount - s.paidAmount, 0);
+      byUser.set(k, cur);
+    }
+
+    res.json({
+      totals: {
+        salesCount: valid.length,
+        revenue,
+        cancelledCount: sales.filter((s) => s.type === "VENTE" && s.status !== "VALIDEE").length,
+        quotesCount: sales.filter((s) => s.type === "DEVIS").length,
+        collectedOnSales: soldOnSale,
+        newCustomerDebt,
+        debtCollected,
+        totalCollected: soldOnSale + debtCollected,
+        purchases: purchasesTotal,
+        supplierPaid,
+        expenses: expensesTotal,
+        cashBalance,
+        result: revenue - purchasesTotal - expensesTotal,
+      },
+      collectedByMethod: [...cash.entries()].map(([method, total]) => ({ method, total })).sort((a, b) => b.total - a.total),
+      byUser: [...byUser.entries()].map(([name, v]) => ({ name, ...v })).sort((a, b) => b.total - a.total),
+      sales: sales.map((s) => ({
+        id: s.id, number: s.number, deliveryNumber: s.deliveryNumber, type: s.type, status: s.status, time: s.createdAt,
+        customer: s.customer?.name ?? null, cashier: s.user?.name ?? null, total: s.totalAmount, paid: s.paidAmount,
+        items: s.items.map((i) => `${i.quantity} ${i.unit || ""} ${i.product?.name ?? ""}`.replace(/\s+/g, " ").trim()),
+      })),
+      purchases: purchases.map((p) => ({ id: p.id, number: p.number, time: p.createdAt, supplier: p.supplier?.name ?? null, total: p.totalAmount, paid: p.paidAmount })),
+      expenses: expenses.map((e) => ({ id: e.id, time: e.createdAt, category: e.category, label: e.label, amount: e.amount })),
+      customerPayments: custPayments.map((p) => ({ id: p.id, time: p.createdAt, customer: p.customer?.name ?? null, amount: p.amount, method: p.method })),
+      supplierPayments: supPayments.map((p) => ({ id: p.id, time: p.createdAt, supplier: p.supplier?.name ?? null, amount: p.amount, method: p.method })),
+      deliveries: deliveries.map((d) => ({ id: d.id, time: d.createdAt, by: d.userName, saleNumber: d.sale.number, deliveryNumber: d.sale.deliveryNumber, lines: d.lines.length })),
     });
   })
 );
