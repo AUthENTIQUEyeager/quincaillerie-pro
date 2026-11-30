@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { DebtsTab } from "@/components/accounting/DebtsTab";
+import { DailyJournalTab } from "@/components/accounting/DailyJournalTab";
 import { useQuery } from "@tanstack/react-query";
 import { Calculator, Download, Printer } from "lucide-react";
 import { api } from "@/lib/api";
@@ -39,6 +41,7 @@ export default function AccountingPage() {
   const currency = useAuthStore((s) => s.user?.company?.currency) || "XOF";
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
+  const [tab, setTab] = useState<"resume" | "journal" | "dettes">("journal");
 
   const { data, isLoading } = useQuery({
     queryKey: ["accounting-summary", from, to],
@@ -72,8 +75,9 @@ export default function AccountingPage() {
     <div>
       <PageHeader
         title="Comptabilité"
-        description="Recettes, dépenses et bénéfices de votre entreprise"
+        description="Journal du jour, dettes, recettes et bénéfices de votre entreprise"
         actions={
+          tab !== "resume" ? undefined : (
           <>
             <Button variant="outline" onClick={exportCsv} disabled={!data}>
               <Download className="h-4 w-4" />
@@ -84,9 +88,28 @@ export default function AccountingPage() {
               Export PDF
             </Button>
           </>
+          )
         }
       />
 
+      <div className="mb-6 flex gap-1 rounded-lg border border-border bg-card p-1 print:hidden">
+        {([["journal", "Journal du jour"], ["dettes", "Dettes"], ["resume", "Résumé & bénéfices"]] as const).map(([k, label]) => (
+          <button
+            key={k}
+            type="button"
+            onClick={() => setTab(k)}
+            className={"flex-1 rounded-md px-3 py-2 text-sm font-medium transition-colors " + (tab === k ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary")}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === "journal" && <DailyJournalTab />}
+      {tab === "dettes" && <DebtsTab />}
+
+      {tab === "resume" && (
+      <>
       <div className="mb-6 flex flex-wrap items-end gap-3">
         <div>
           <Label>Du</Label>
@@ -182,6 +205,8 @@ export default function AccountingPage() {
             </Card>
           </div>
         </>
+      )}
+      </>
       )}
     </div>
   );
