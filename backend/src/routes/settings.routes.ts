@@ -27,6 +27,13 @@ const updateSchema = z.object({
   // En-tête des bordereaux de livraison
   activities: z.string().max(600).optional().nullable(),
   slogan: z.string().max(200).optional().nullable(),
+  // Documents commerciaux (bordereau, proforma, facture définitive)
+  city: z.string().max(80).optional().nullable(),
+  docTitle: z.string().max(120).optional().nullable(),
+  docFooter: z.string().max(600).optional().nullable(),
+  bordereauCounter: z.number().int().min(0).max(99999999).optional(),
+  proformaCounter: z.number().int().min(0).max(99999999).optional(),
+  definitiveCounter: z.number().int().min(0).max(99999999).optional(),
 });
 
 router.put(

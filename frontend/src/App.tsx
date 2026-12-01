@@ -26,6 +26,7 @@ import SettingsPage from "@/pages/SettingsPage";
 import SuperAdminPage from "@/pages/SuperAdminPage";
 import PricesPage from "@/pages/PricesPage";
 import DeliveriesPage from "@/pages/DeliveriesPage";
+import DocumentsPage from "@/pages/DocumentsPage";
 import NotFoundPage from "@/pages/NotFoundPage";
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
@@ -86,6 +87,7 @@ export default function App() {
         <Route path="/achats" element={<CompanyRoute><PurchasesPage /></CompanyRoute>} />
         <Route path="/commandes" element={<CompanyRoute><OrdersPage /></CompanyRoute>} />
         <Route path="/stock" element={<CompanyRoute><StockPage /></CompanyRoute>} />
+        <Route path="/documents" element={<CompanyRoute><DocumentsPage /></CompanyRoute>} />
         <Route path="/remises" element={<CompanyRoute><DeliveriesRoute><DeliveriesPage /></DeliveriesRoute></CompanyRoute>} />
         <Route path="/depots" element={<CompanyRoute><StoresPage /></CompanyRoute>} />
         <Route path="/transferts" element={<CompanyRoute><TransfersPage /></CompanyRoute>} />

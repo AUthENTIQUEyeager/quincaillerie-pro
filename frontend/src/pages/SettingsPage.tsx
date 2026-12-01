@@ -54,7 +54,8 @@ export default function SettingsPage() {
     img.src = url;
   }
 
-  const [form, setForm] = useState({ name: "", logo: "", currency: "XOF", phone: "", email: "", address: "", receiptFooter: "", activities: "", slogan: "" });
+  const [form, setForm] = useState({ name: "", logo: "", currency: "XOF", phone: "", email: "", address: "", receiptFooter: "", activities: "", slogan: "", city: "", docTitle: "", docFooter: "" });
+  const [counters, setCounters] = useState({ bordereauCounter: "", proformaCounter: "", definitiveCounter: "" });
 
   useEffect(() => {
     if (company) {
@@ -68,6 +69,14 @@ export default function SettingsPage() {
         receiptFooter: company.receiptFooter || "",
         activities: company.activities || "",
         slogan: company.slogan || "",
+        city: company.city || "",
+        docTitle: company.docTitle || "",
+        docFooter: company.docFooter || "",
+      });
+      setCounters({
+        bordereauCounter: String(company.bordereauCounter ?? 0),
+        proformaCounter: String(company.proformaCounter ?? 0),
+        definitiveCounter: String(company.definitiveCounter ?? 0),
       });
     }
   }, [company]);
@@ -80,6 +89,24 @@ export default function SettingsPage() {
       if (user) updateUser({ ...user, company: updated });
     },
   });
+
+  // Les compteurs sont enregistrés à part : ils ne sont envoyés que si on les modifie volontairement,
+  // sinon un ancien écran pourrait écraser des numéros attribués entre-temps.
+  const saveCounters = useMutation({
+    mutationFn: async () =>
+      (
+        await api.put<Company>("/settings", {
+          bordereauCounter: Number(counters.bordereauCounter),
+          proformaCounter: Number(counters.proformaCounter),
+          definitiveCounter: Number(counters.definitiveCounter),
+        })
+      ).data,
+    onSuccess: () => {
+      toast.success("Numérotation enregistrée");
+      queryClient.invalidateQueries({ queryKey: ["settings"] });
+    },
+  });
+  const countersInvalid = Object.values(counters).some((v: string) => v.trim() === "" || !Number.isInteger(Number(v)) || Number(v) < 0);
 
   return (
     <div>
@@ -183,8 +210,62 @@ export default function SettingsPage() {
             />
             <p className="mt-1 text-xs text-muted-foreground">Laissez vide pour afficher « Merci de votre confiance » sur les reçus.</p>
           </div>
+          <div className="space-y-4 rounded-md border border-border p-3">
+            <p className="text-sm font-semibold">Documents (bordereau, proforma, facture définitive)</p>
+            <div>
+              <Label>Titre de l'en-tête</Label>
+              <Input maxLength={120} value={form.docTitle} onChange={(e) => setForm({ ...form, docTitle: e.target.value })} placeholder="Ex. : SECTION MATERIAUX DE CONSTRUCTION (sinon : le nom de l'entreprise)" />
+            </div>
+            <div>
+              <Label>Ville (devant la date)</Label>
+              <Input maxLength={80} value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} placeholder="Ex. : Bobo-Dioulasso" />
+            </div>
+            <div>
+              <Label>Pied de page (RCCM, IFU, compte bancaire...)</Label>
+              <Textarea rows={4} maxLength={600} value={form.docFooter} onChange={(e) => setForm({ ...form, docFooter: e.target.value })} />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="mt-2"
+                onClick={() =>
+                  setForm({
+                    ...form,
+                    docFooter:
+                      "RCCM : BF BBD 01 2025 M 00722 DU 17 mars 2025 IFU : n°00101113 J / S/c BP 3002 BOBO – parcelle :\nBTQ 0254, LOT E3 Compte ECOBANK n° : BF 083 00024 170985542001-42",
+                  })
+                }
+              >
+                Remplir avec le modèle WYN Afrique
+              </Button>
+            </div>
+          </div>
           <Button loading={save.isPending} onClick={() => save.mutate()}>
             Enregistrer les modifications
+          </Button>
+        </CardContent>
+      </Card>
+
+      <Card className="mt-6 max-w-xl">
+        <CardHeader>
+          <CardTitle>Numérotation des documents</CardTitle>
+          <CardDescription>Dernier numéro utilisé pour chaque type : le prochain document prendra le numéro suivant</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-3">
+            {([
+              ["bordereauCounter", "Bordereaux"],
+              ["proformaCounter", "Proformas"],
+              ["definitiveCounter", "Factures définitives"],
+            ] as const).map(([key, label]) => (
+              <div key={key}>
+                <Label>{label}</Label>
+                <Input type="number" min={0} step={1} value={counters[key]} onChange={(e) => setCounters({ ...counters, [key]: e.target.value })} />
+              </div>
+            ))}
+          </div>
+          <Button loading={saveCounters.isPending} disabled={countersInvalid} onClick={() => saveCounters.mutate()}>
+            Enregistrer la numérotation
           </Button>
         </CardContent>
       </Card>

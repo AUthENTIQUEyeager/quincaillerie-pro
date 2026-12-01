@@ -11,6 +11,12 @@ export interface Company {
   receiptFooter?: string | null;
   activities?: string | null; // activités affichées sur le bordereau de livraison
   slogan?: string | null; // devise affichée sous le logo du bordereau
+  city?: string | null; // ville affichée devant la date des documents
+  docTitle?: string | null; // titre de l'en-tête des documents commerciaux
+  docFooter?: string | null; // pied de page des documents commerciaux
+  bordereauCounter?: number;
+  proformaCounter?: number;
+  definitiveCounter?: number;
   isActive?: boolean;
 }
 
@@ -252,4 +258,28 @@ export interface DashboardData {
   topProducts: { product?: { id: string; name: string; sku: string }; quantity: number; total: number }[];
   recentSales: Sale[];
   salesChart: { date: string; total: number }[];
+}
+
+// Documents commerciaux libres (bordereau, facture proforma, facture définitive)
+export type BusinessDocType = "BORDEREAU" | "PROFORMA" | "DEFINITIVE";
+export interface BusinessDocLine {
+  designation: string;
+  quantity: number;
+  unit: string;
+  unitPrice: number;
+  total: number;
+  observation: string;
+}
+export interface BusinessDocument {
+  id: string;
+  type: BusinessDocType;
+  seq: number;
+  number: string;
+  docDate: string;
+  clientName: string;
+  subject?: string | null;
+  lines: BusinessDocLine[];
+  totalAmount: number;
+  createdByName?: string | null;
+  createdAt: string;
 }
