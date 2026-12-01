@@ -22,6 +22,7 @@ import {
   Wrench,
   Coins,
   PackageCheck,
+  FileText,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/store/authStore";
@@ -53,6 +54,7 @@ const nav: { section: string; items: NavItem[] }[] = [
     items: [
       { to: "/ventes", label: "Vente rapide", icon: ShoppingCart },
       { to: "/ventes/historique", label: "Historique des ventes", icon: ClipboardList },
+      { to: "/documents", label: "Bordereaux & factures", icon: FileText, roles: ["PROPRIETAIRE", "GERANT", "CAISSIER", "COMPTABLE"] },
       { to: "/achats", label: "Achats", icon: Receipt },
       { to: "/commandes", label: "Commandes", icon: ClipboardCheck },
     ],

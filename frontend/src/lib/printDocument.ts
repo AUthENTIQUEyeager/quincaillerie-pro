@@ -10,7 +10,7 @@ import type { Company, Sale } from "@/types";
 // permet aussi « Enregistrer au format PDF ».
 // ---------------------------------------------------------------------------
 
-const esc = (v: unknown) =>
+export const esc = (v: unknown) =>
   String(v ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -19,7 +19,7 @@ const esc = (v: unknown) =>
     .replace(/'/g, "&#39;");
 
 // Texte libre (pied de page) : échappé, retours à la ligne conservés
-const multiline = (v: string) => esc(v).replace(/\r?\n/g, "<br>");
+export const multiline = (v: string) => esc(v).replace(/\r?\n/g, "<br>");
 
 export function printHtml(html: string) {
   const iframe = document.createElement("iframe");

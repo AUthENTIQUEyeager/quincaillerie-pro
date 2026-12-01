@@ -26,6 +26,7 @@ import settingsRoutes from "./routes/settings.routes";
 import superadminRoutes from "./routes/superadmin.routes";
 import pricesRoutes from "./routes/prices.routes";
 import deliveryRoutes from "./routes/delivery.routes";
+import documentRoutes from "./routes/document.routes";
 
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler";
 
@@ -74,6 +75,7 @@ export function createApp() {
   app.use("/api/expenses", expenseRoutes);
   app.use("/api/dashboard", dashboardRoutes);
   app.use("/api/accounting", accountingRoutes);
+  app.use("/api/documents", documentRoutes);
   app.use("/api/employees", employeeRoutes);
   app.use("/api/users", userRoutes);
   app.use("/api/notifications", notificationRoutes);

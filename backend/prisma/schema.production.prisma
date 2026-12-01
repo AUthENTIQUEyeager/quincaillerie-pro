@@ -30,6 +30,13 @@ model Company {
   activities    String? // texte libre : activités affichées sous le nom de l'entreprise sur les bordereaux
   slogan        String? // devise de l'entreprise, affichée sous le logo des bordereaux
   deliveryCounter Int   @default(0) // dernier n° de bordereau attribué (séquentiel par entreprise)
+  city          String? // ville affichée devant la date des documents (ex. Bobo-Dioulasso)
+  docTitle      String? // titre de l'en-tête des documents (ex. SECTION MATERIAUX DE CONSTRUCTION) ; à défaut le nom
+  docFooter     String? // pied de page des documents : RCCM, IFU, compte bancaire...
+  // Dernier numéro utilisé pour chaque type de document (le suivant = +1)
+  bordereauCounter  Int @default(120)
+  proformaCounter   Int @default(140)
+  definitiveCounter Int @default(92)
   isActive    Boolean  @default(true)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -51,6 +58,7 @@ model Company {
   employees    Employee[]
   priceChanges PriceChange[]
   deliveries   Delivery[]
+  businessDocuments BusinessDocument[]
 }
 
 model Store {
@@ -593,4 +601,26 @@ model DeliveryLine {
   saleItemId String
   productId  String
   quantity   Float    // dans l'unité de vente de la ligne (comme SaleItem.quantity)
+}
+
+// ---------------- DOCUMENTS COMMERCIAUX (bordereau, facture proforma, facture définitive) ----------------
+// Documents libres : aucun lien avec le stock, les prix ni les ventes.
+model BusinessDocument {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  type        String   // BORDEREAU, PROFORMA, DEFINITIVE
+  seq         Int      // numéro d'ordre dans le type
+  number      String   // ex. 00141/11/2026
+  docDate     DateTime
+  clientName  String
+  subject     String?
+  lines       String   // JSON : [{ designation, quantity, unit, unitPrice, total, observation }]
+  totalAmount Float    @default(0)
+  createdById String?
+  createdByName String?
+  createdAt   DateTime @default(now())
+
+  @@unique([companyId, type, seq])
+  @@index([companyId, type, createdAt])
 }
