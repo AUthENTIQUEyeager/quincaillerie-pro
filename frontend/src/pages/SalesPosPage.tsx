@@ -95,6 +95,11 @@ export default function SalesPosPage() {
   const newPaymentLine = (): PaymentLine => ({ key: Math.random().toString(36).slice(2), method: "ESPECES", amount: "" });
   const [payments, setPayments] = useState<PaymentLine[]>(() => [newPaymentLine()]);
   const [saleType, setSaleType] = useState<"VENTE" | "DEVIS">("VENTE");
+  // Mode de règlement : tout payé, paiement partiel ou rien payé (dettes).
+  const [payMode, setPayMode] = useState<"FULL" | "PARTIAL" | "NONE">("FULL");
+  // Identité du débiteur quand aucun client n'est sélectionné (créé à la validation)
+  const [debtName, setDebtName] = useState("");
+  const [debtPhone, setDebtPhone] = useState("");
   const [receiptSale, setReceiptSale] = useState<Sale | null>(null);
   // Accord d'un gérant/propriétaire pour vendre sous le prix minimum
   const role = useAuthStore((s) => s.user?.role);
@@ -192,9 +197,21 @@ export default function SalesPosPage() {
   const parsedAmounts = payments.map((p) => (p.amount.trim() === "" ? 0 : Number(p.amount.replace(",", "."))));
   const hasInvalidAmount = parsedAmounts.some((a) => !Number.isFinite(a) || a < 0);
   const singleBlank = payments.length === 1 && payments[0].amount.trim() === "";
-  const paidSum = singleBlank ? total : parsedAmounts.reduce((sum, a) => sum + (Number.isFinite(a) ? a : 0), 0);
+  const paidSum =
+    payMode === "NONE" ? 0 : payMode === "FULL" && singleBlank ? total : parsedAmounts.reduce((sum, a) => sum + (Number.isFinite(a) ? a : 0), 0);
   const remaining = total - paidSum;
   const overpaid = paidSum > total + 0.0001;
+
+  // Dette : il reste quelque chose à payer -> client identifié (nom + téléphone) obligatoire.
+  const isDebt = saleType === "VENTE" && remaining > 0.0001;
+  const selectedCustomer = customers?.find((c) => c.id === customerId);
+  const existingNeedsPhone = !!selectedCustomer && !selectedCustomer.phone?.trim();
+  const debtIdentityMissing =
+    isDebt && (customerId ? existingNeedsPhone && !debtPhone.trim() : !debtName.trim() || !debtPhone.trim());
+  // « Paie une partie » : au moins un montant saisi, et moins que le total
+  const partialInvalid = saleType === "VENTE" && payMode === "PARTIAL" && (paidSum <= 0 || remaining <= 0.0001);
+  // « Paie tout » avec plusieurs modes : la somme doit couvrir le total
+  const fullInvalid = saleType === "VENTE" && payMode === "FULL" && remaining > 0.0001;
 
   function updatePayment(key: string, patch: Partial<PaymentLine>) {
     setPayments((prev) => prev.map((p) => (p.key === key ? { ...p, ...patch } : p)));
@@ -214,9 +231,26 @@ export default function SalesPosPage() {
       if (saleType === "VENTE") {
         if (hasInvalidAmount) throw new Error("Un montant de paiement est invalide.");
         if (overpaid) throw new Error("Le total des paiements dépasse le montant de la vente.");
+        if (fullInvalid) throw new Error("Le client paie tout : le total des paiements doit couvrir le montant de la vente.");
+        if (partialInvalid) throw new Error("Saisissez le montant versé (inférieur au total).");
+        if (debtIdentityMissing) throw new Error("Dette : le nom et le numéro de téléphone du client sont obligatoires.");
       }
+
+      // Identification du débiteur : client existant (téléphone complété si besoin) ou nouveau client
+      let debtorId = customerId || null;
+      if (isDebt) {
+        if (debtorId) {
+          if (existingNeedsPhone) await api.put(`/customers/${debtorId}`, { phone: debtPhone.trim() });
+        } else {
+          const { data: created } = await api.post<Customer>("/customers", { name: debtName.trim(), phone: debtPhone.trim() });
+          debtorId = created.id;
+          setCustomerId(created.id);
+        }
+        queryClient.invalidateQueries({ queryKey: ["customers"] });
+      }
+
       const lines =
-        saleType === "DEVIS"
+        saleType === "DEVIS" || payMode === "NONE"
           ? []
           : singleBlank
           ? total > 0
@@ -225,7 +259,7 @@ export default function SalesPosPage() {
           : payments.map((p, i) => ({ method: p.method, amount: parsedAmounts[i] })).filter((p) => p.amount > 0);
       const payload = {
         storeId: effectiveStoreId,
-        customerId: customerId || null,
+        customerId: debtorId,
         type: saleType,
         items: cart.map((l) => ({ productId: l.product.id, quantity: qtyOf(l), unit: l.unit, unitPrice: l.unitPrice, discount: l.discount })),
         discount: Math.round(adjustment * 100) / 100,
@@ -249,6 +283,11 @@ export default function SalesPosPage() {
       setCart([]);
       setPayments([newPaymentLine()]);
       setCustomerId("");
+      setPayMode("FULL");
+      setDebtName("");
+      setDebtPhone("");
+      queryClient.invalidateQueries({ queryKey: ["customers"] });
+      queryClient.invalidateQueries({ queryKey: ["accounting-debts"] });
 
       // Impression automatique : vente = bordereau client + reçu magasinier ; devis = proforma.
       // Si le navigateur bloque l'impression, les boutons de la fenêtre permettent de recommencer.
@@ -447,6 +486,23 @@ export default function SalesPosPage() {
                 {saleType === "VENTE" && (
                   <>
                     <div className="space-y-2">
+                      <div className="grid grid-cols-3 gap-1 rounded-md bg-secondary/50 p-1 text-xs">
+                        {([
+                          ["FULL", "Paie tout"],
+                          ["PARTIAL", "Paie une partie"],
+                          ["NONE", "Ne paie rien"],
+                        ] as const).map(([mode, label]) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => setPayMode(mode)}
+                            className={"rounded px-2 py-1.5 font-medium transition-colors " + (payMode === mode ? "bg-primary text-primary-foreground" : "hover:bg-secondary")}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                      {payMode !== "NONE" && (
                       <div className="flex items-center justify-between">
                         <Label className="mb-0">Paiement</Label>
                         <Button
@@ -461,8 +517,9 @@ export default function SalesPosPage() {
                           Ajouter un mode
                         </Button>
                       </div>
+                      )}
 
-                      {payments.map((p) => (
+                      {payMode !== "NONE" && payments.map((p) => (
                         <div key={p.key} className="flex items-center gap-1.5">
                           <Select value={p.method} onChange={(e) => updatePayment(p.key, { method: e.target.value })} className="w-32 shrink-0">
                             {PAYMENT_METHODS.map((m) => (
@@ -475,7 +532,7 @@ export default function SalesPosPage() {
                             type="number"
                             min={0}
                             inputMode="decimal"
-                            placeholder={payments.length === 1 ? String(total) : "Montant"}
+                            placeholder={payMode === "FULL" && payments.length === 1 ? String(total) : "Montant versé"}
                             value={p.amount}
                             onChange={(e) => updatePayment(p.key, { amount: e.target.value })}
                           />
@@ -507,13 +564,33 @@ export default function SalesPosPage() {
                         )}
                       </div>
 
-                      <p className="text-xs text-muted-foreground">
-                        Si le montant payé est inférieur au total, la différence devient une dette sur la fiche du client sélectionné.
-                      </p>
-                      {remaining > 0.0001 && !customerId && (
-                        <p className="text-xs font-medium text-warning">
-                          Aucun client sélectionné : le reste à payer ne sera enregistré comme dette de personne.
-                        </p>
+                      {isDebt && (
+                        <div className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-2">
+                          <p className="text-xs font-medium text-warning">
+                            Dette de {formatCurrency(Math.max(remaining, 0), currency)} : le nom et le numéro du client sont obligatoires.
+                          </p>
+                          {!customerId ? (
+                            <>
+                              <Input placeholder="Nom du client *" value={debtName} onChange={(e) => setDebtName(e.target.value)} />
+                              <Input type="tel" inputMode="tel" placeholder="Numéro de téléphone *" value={debtPhone} onChange={(e) => setDebtPhone(e.target.value)} />
+                              <p className="text-[11px] text-muted-foreground">Ou choisissez un client existant en haut du panier.</p>
+                            </>
+                          ) : existingNeedsPhone ? (
+                            <>
+                              <p className="text-xs">
+                                <span className="font-medium">{selectedCustomer?.name}</span> n'a pas de numéro enregistré.
+                              </p>
+                              <Input type="tel" inputMode="tel" placeholder="Numéro de téléphone *" value={debtPhone} onChange={(e) => setDebtPhone(e.target.value)} />
+                            </>
+                          ) : (
+                            <p className="text-xs">
+                              Client : <span className="font-medium">{selectedCustomer?.name}</span> · {selectedCustomer?.phone}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                      {fullInvalid && payments.length > 1 && (
+                        <p className="text-xs font-medium text-destructive">Le total payé ne couvre pas la vente. Choisissez « Paie une partie » pour enregistrer une dette.</p>
                       )}
                     </div>
                   </>
@@ -526,7 +603,7 @@ export default function SalesPosPage() {
                   </p>
                 )}
 
-                <Button className="w-full" size="lg" disabled={!cart.length || cartHasInvalidQty || customInvalid || (saleType === "VENTE" && (overpaid || hasInvalidAmount))} loading={createSale.isPending} onClick={() => (needsApproval ? setApprovalOpen(true) : createSale.mutate(undefined))}>
+                <Button className="w-full" size="lg" disabled={!cart.length || cartHasInvalidQty || customInvalid || (saleType === "VENTE" && (overpaid || hasInvalidAmount || fullInvalid || partialInvalid || debtIdentityMissing))} loading={createSale.isPending} onClick={() => (needsApproval ? setApprovalOpen(true) : createSale.mutate(undefined))}>
                   {saleType === "DEVIS" ? "Créer le devis" : "Valider la vente"}
                 </Button>
               </div>

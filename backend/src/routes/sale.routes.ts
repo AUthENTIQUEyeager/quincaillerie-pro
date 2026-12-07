@@ -185,6 +185,18 @@ router.post(
     if (isSale && paidAmount > totalAmount + 0.0001) {
       throw new AppError("Le total des paiements dépasse le montant de la vente.", 400);
     }
+
+    // Dette : si le client ne paie pas tout, un client identifié (nom + téléphone) est obligatoire.
+    if (isSale && totalAmount - paidAmount > 0.005) {
+      if (!data.customerId) {
+        throw new AppError("Vente à crédit : le nom et le numéro de téléphone du client sont obligatoires pour enregistrer la dette.", 400);
+      }
+      const debtor = await prisma.customer.findFirst({ where: { id: data.customerId, companyId } });
+      if (!debtor) throw new AppError("Client introuvable.", 404);
+      if (!debtor.name.trim() || !debtor.phone?.trim()) {
+        throw new AppError("Vente à crédit : le client doit avoir un nom et un numéro de téléphone.", 400);
+      }
+    }
     const distinctMethods = [...new Set(paymentLines.map((p) => p.method))];
     const paymentMethod = distinctMethods.length > 1 ? "MIXTE" : distinctMethods[0] ?? data.paymentMethod;
 
