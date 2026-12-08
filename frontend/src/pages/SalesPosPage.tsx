@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Search, Plus, Minus, Trash2, ShoppingCart, User, Printer } from "lucide-react";
+import { Search, Plus, Minus, Trash2, ShoppingCart, User, UserPlus, Printer } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAuthStore } from "@/store/authStore";
 import { PageHeader } from "@/components/common/PageHeader";
@@ -104,6 +104,29 @@ export default function SalesPosPage() {
   // Accord d'un gérant/propriétaire pour vendre sous le prix minimum
   const role = useAuthStore((s) => s.user?.role);
   const [approvalOpen, setApprovalOpen] = useState(false);
+  // Création rapide d'un client depuis la vente
+  const [newCustOpen, setNewCustOpen] = useState(false);
+  const [newCustName, setNewCustName] = useState("");
+  const [newCustPhone, setNewCustPhone] = useState("");
+  const createCustomer = useMutation({
+    mutationFn: async () => {
+      const { data } = await api.post<Customer>("/customers", {
+        name: newCustName.trim(),
+        ...(newCustPhone.trim() ? { phone: newCustPhone.trim() } : {}),
+      });
+      return data;
+    },
+    onSuccess: async (created) => {
+      await queryClient.invalidateQueries({ queryKey: ["customers"] });
+      setCustomerId(created.id);
+      setDebtName("");
+      setDebtPhone("");
+      setNewCustOpen(false);
+      setNewCustName("");
+      setNewCustPhone("");
+      toast.success(`Client « ${created.name} » ajouté et sélectionné`);
+    },
+  });
   const [approvalEmail, setApprovalEmail] = useState("");
   const [approvalPassword, setApprovalPassword] = useState("");
 
@@ -366,6 +389,9 @@ export default function SalesPosPage() {
                     </option>
                   ))}
                 </Select>
+                <Button type="button" variant="outline" size="icon" className="shrink-0" onClick={() => setNewCustOpen(true)} title="Nouveau client" aria-label="Nouveau client">
+                  <UserPlus className="h-4 w-4" />
+                </Button>
               </div>
 
               <div className="max-h-[360px] space-y-2 overflow-y-auto scrollbar-thin">
@@ -696,6 +722,39 @@ export default function SalesPosPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <Dialog open={newCustOpen} onOpenChange={(o) => !createCustomer.isPending && setNewCustOpen(o)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Nouveau client</DialogTitle>
+          </DialogHeader>
+          <form
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (newCustName.trim()) createCustomer.mutate();
+            }}
+          >
+            <div>
+              <Label>Nom *</Label>
+              <Input value={newCustName} onChange={(e) => setNewCustName(e.target.value)} autoFocus required />
+            </div>
+            <div>
+              <Label>Téléphone</Label>
+              <Input type="tel" inputMode="tel" value={newCustPhone} onChange={(e) => setNewCustPhone(e.target.value)} />
+              <p className="mt-1 text-xs text-muted-foreground">Obligatoire seulement si le client doit laisser une dette.</p>
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setNewCustOpen(false)}>
+                Annuler
+              </Button>
+              <Button type="submit" loading={createCustomer.isPending} disabled={!newCustName.trim()}>
+                Enregistrer
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={approvalOpen} onOpenChange={(o) => !createSale.isPending && setApprovalOpen(o)}>
         <DialogContent>
           <DialogHeader>
