@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { DELIVERY_STATUS_LABELS, formatDateTime, formatDeliveryNumber, formatQty } from "@/lib/utils";
+import { DELIVERY_STATUS_LABELS, formatDateTime, formatDeliveryNumber, formatQty, isLengthLine, sheetsText } from "@/lib/utils";
 import toast from "react-hot-toast";
 import type { DeliverySlip, PendingDelivery } from "@/types";
 
@@ -179,7 +179,7 @@ export default function DeliveriesPage() {
                         {it.sku && <p className="text-xs text-muted-foreground">{it.sku}</p>}
                       </TableCell>
                       <TableCell className="text-right tabular-nums">
-                        {formatQty(it.quantity)} {it.unit}
+                        {isLengthLine(it) ? sheetsText(it.quantity, it.pieceLength!) : `${formatQty(it.quantity)} ${it.unit}`}
                       </TableCell>
                       <TableCell className="text-right tabular-nums text-muted-foreground">{formatQty(it.deliveredQty)}</TableCell>
                       <TableCell className="text-right font-semibold tabular-nums">{formatQty(it.remaining)}</TableCell>
@@ -191,6 +191,7 @@ export default function DeliveriesPage() {
                                 type="text"
                                 inputMode="decimal"
                                 aria-label={`Quantité à remettre : ${it.productName}`}
+                                placeholder={isLengthLine(it) ? "feuilles" : undefined}
                                 className={"h-8 text-right tabular-nums " + (err ? "border-destructive" : "")}
                                 value={qty[it.id] ?? ""}
                                 onFocus={(e) => e.target.select()}
@@ -198,6 +199,9 @@ export default function DeliveriesPage() {
                                   if (/^\d*[.,]?\d*$/.test(e.target.value)) setQty((q) => ({ ...q, [it.id]: e.target.value }));
                                 }}
                               />
+                              {isLengthLine(it) && !err && (
+                                <p className="mt-0.5 text-xs text-muted-foreground">feuilles de {formatQty(it.pieceLength!)} m</p>
+                              )}
                               {err && <p className="mt-0.5 text-xs font-medium text-destructive">{err}</p>}
                             </>
                           ) : (
@@ -275,7 +279,9 @@ export default function DeliveriesPage() {
                   <TableCell className="text-muted-foreground">{formatDateTime(p.createdAt)}</TableCell>
                   <TableCell>{p.customerName || "Comptant"}</TableCell>
                   <TableCell className="text-muted-foreground">{p.storeName}</TableCell>
-                  <TableCell className="text-sm">{p.remainingLines.map((l) => `${formatQty(l.remaining)} ${l.unit} ${l.productName}`).join(" · ")}</TableCell>
+                  <TableCell className="text-sm">{p.remainingLines
+                      .map((l) => (isLengthLine(l) ? `${sheetsText(l.remaining, l.pieceLength!)} ${l.productName}` : `${formatQty(l.remaining)} ${l.unit} ${l.productName}`))
+                      .join(" · ")}</TableCell>
                   <TableCell>
                     <Badge variant="warning">{DELIVERY_STATUS_LABELS[p.deliveryStatus]}</Badge>
                   </TableCell>

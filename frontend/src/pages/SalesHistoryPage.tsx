@@ -13,7 +13,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { EmptyState } from "@/components/common/EmptyState";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { Skeleton } from "@/components/ui/skeleton";
-import { DELIVERY_STATUS_LABELS, formatCurrency, formatDateTime, formatDeliveryNumber, formatQty, itemUnit, paymentLabel } from "@/lib/utils";
+import { DELIVERY_STATUS_LABELS, formatCurrency, formatDateTime, formatDeliveryNumber, formatQty, isLengthLine, itemQtyText, itemShownPrice, paymentLabel } from "@/lib/utils";
 import toast from "react-hot-toast";
 import { printPickupSlip, printSaleDocument } from "@/lib/printDocument";
 import type { Sale, Company } from "@/types";
@@ -270,8 +270,10 @@ export default function SalesHistoryPage() {
                       <div className="min-w-0">
                         <p className="truncate font-medium">{it.product?.name || it.productId}</p>
                         <p className="text-xs text-muted-foreground">
-                          {formatQty(it.quantity)} {itemUnit(it)} x {formatCurrency(it.unitPrice, currency)}
-                          {detail.deliveryNumber != null && detail.status === "VALIDEE" && ` — remis : ${formatQty(it.deliveredQty ?? 0)} / ${formatQty(it.quantity)}`}
+                          {itemQtyText(it)} x {formatCurrency(itemShownPrice(it).price, currency)}
+                          {itemShownPrice(it).per ? ` /${itemShownPrice(it).per}` : ""}
+                          {detail.deliveryNumber != null && detail.status === "VALIDEE" &&
+                            ` — remis : ${formatQty(it.deliveredQty ?? 0)} / ${formatQty(it.quantity)}${isLengthLine(it) ? " feuilles" : ""}`}
                         </p>
                       </div>
                       <p className="shrink-0 font-medium tabular-nums">{formatCurrency(it.total, currency)}</p>

@@ -1,4 +1,18 @@
-import { formatCurrency, formatDate, formatDateTime, formatDeliveryNumber, formatQty, itemUnit, paymentLabel } from "@/lib/utils";
+import { formatCurrency, formatDate, formatDateTime, formatDeliveryNumber, formatQty, isLengthLine, itemShownPrice, itemUnit, paymentLabel, sheetsText } from "@/lib/utils";
+import type { SaleItem } from "@/types";
+
+// Cellule « Qté » : « 7 feuilles de 10 m » + total en mètres pour les tôles, sinon « 3 sacs »
+function qtyCell(it: SaleItem): string {
+  if (isLengthLine(it)) {
+    return `${esc(sheetsText(it.quantity, it.pieceLength!))}<br><span class="muted">= ${esc(formatQty(it.quantity * it.pieceLength!))} m</span>`;
+  }
+  return `${esc(formatQty(it.quantity))}${itemUnit(it) ? ` <span class="muted">${esc(itemUnit(it))}</span>` : ""}`;
+}
+// Cellule « Prix unitaire » : prix au mètre pour les tôles
+function priceCell(it: SaleItem, money: (n: number) => string): string {
+  const { price, per } = itemShownPrice(it);
+  return `${money(price)}${per ? ` <span class="muted">/${per}</span>` : ""}`;
+}
 import { qrSvg } from "@/lib/qr";
 import { getPaperSize, type PaperSize } from "@/lib/paperSize";
 import type { Company, Sale } from "@/types";
@@ -95,8 +109,8 @@ export function buildProformaHtml(sale: Sale, company: Company): string {
       <tr>
         <td class="c">${i + 1}</td>
         <td>${esc(it.product?.name ?? it.productId)}</td>
-        <td class="r">${esc(formatQty(it.quantity))}${itemUnit(it) ? ` <span class="muted">${esc(itemUnit(it))}</span>` : ""}</td>
-        <td class="r">${money(it.unitPrice)}</td>
+        <td class="r">${qtyCell(it)}</td>
+        <td class="r">${priceCell(it, money)}</td>
         <td class="r">${it.discount > 0 ? money(it.discount) : "—"}</td>
         <td class="r b">${money(it.total)}</td>
       </tr>`
@@ -174,7 +188,11 @@ export function buildReceiptHtml(sale: Sale, company: Company): string {
       (it) => `
       <div class="item">
         <div>${esc(it.product?.name ?? it.productId)}</div>
-        <div class="row"><span>${esc(formatQty(it.quantity))}${itemUnit(it) ? ` ${esc(itemUnit(it))}` : ""} x ${money(it.unitPrice)}${it.discount > 0 ? ` (remise ${money(it.discount)})` : ""}</span><span class="b">${money(it.total)}</span></div>
+        <div class="row"><span>${
+          isLengthLine(it)
+            ? `${esc(sheetsText(it.quantity, it.pieceLength!))} = ${esc(formatQty(it.quantity * it.pieceLength!))} m x ${money(itemShownPrice(it).price)}/m`
+            : `${esc(formatQty(it.quantity))}${itemUnit(it) ? ` ${esc(itemUnit(it))}` : ""} x ${money(it.unitPrice)}`
+        }${it.discount > 0 ? ` (remise ${money(it.discount)})` : ""}</span><span class="b">${money(it.total)}</span></div>
       </div>`
     )
     .join("");
@@ -309,8 +327,8 @@ function deliveryNoteParts(sale: Sale, company: Company, paper: PaperSize): Part
     (it) => `
       <tr>
         <td>${esc(it.product?.name ?? it.productId)}</td>
-        <td class="r">${esc(formatQty(it.quantity))}${itemUnit(it) ? ` <span class="muted">${esc(itemUnit(it))}</span>` : ""}</td>
-        <td class="r">${money(it.unitPrice)}</td>
+        <td class="r">${qtyCell(it)}</td>
+        <td class="r">${priceCell(it, money)}</td>
         <td class="r b">${money(it.total)}</td>
       </tr>`
   );
@@ -402,7 +420,7 @@ function pickupSlipParts(sale: Sale, company: Company, code: string): Parts {
       (it) => `
       <tr>
         <td>${esc(it.product?.name ?? it.productId)}</td>
-        <td class="r b">${esc(formatQty(it.quantity))} ${esc(itemUnit(it))}</td>
+        <td class="r b">${isLengthLine(it) ? esc(sheetsText(it.quantity, it.pieceLength!)) : `${esc(formatQty(it.quantity))} ${esc(itemUnit(it))}`}</td>
       </tr>`
     )
     .join("");

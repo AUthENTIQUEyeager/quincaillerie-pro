@@ -26,6 +26,9 @@ const saleItemSchema = z.object({
   quantity: z.number().positive(),
   // Unité de vente choisie : absente ou égale à l'unité de base = vente à l'unité de base.
   unit: z.string().optional().nullable(),
+  // Tôles vendues à la longueur : longueur d'une feuille en mètres (quantity = nombre de feuilles,
+  // unitPrice = prix d'UNE feuille = prix au mètre x longueur).
+  pieceLength: z.number().positive().max(100).optional().nullable(),
   unitPrice: z.number().min(0),
   discount: z.number().min(0).default(0),
 });
@@ -40,8 +43,10 @@ function stripSecrets<T extends { pickupCodeHash?: unknown }>(sale: T): Omit<T, 
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
 
 // Prix minimum d'une ligne = prix revendeur (à défaut, prix de vente normal) pour l'unité vendue.
-function minUnitPrice(product: any, isAlt: boolean, unitFactor: number): number {
+function minUnitPrice(product: any, isAlt: boolean, unitFactor: number, isLength = false): number {
   const base = product.resellerPrice ?? null;
+  // Une feuille de tôle de L m vaut L fois le prix au mètre.
+  if (isLength) return (base ?? product.sellingPrice) * unitFactor;
   if (!isAlt) return base ?? product.sellingPrice;
   if (base !== null) return base * unitFactor;
   return product.altSellingPrice ?? product.sellingPrice * unitFactor;
@@ -149,6 +154,13 @@ router.post(
     const items = data.items.map((it) => {
       const product = productById.get(it.productId);
       if (!product) throw new AppError("Produit introuvable.", 400);
+      if (it.pieceLength != null) {
+        if (!product.soldByLength) throw new AppError(`"${product.name}" ne se vend pas à la longueur.`, 400);
+        if (!Number.isInteger(it.quantity)) throw new AppError(`"${product.name}" : le nombre de feuilles doit être entier.`, 400);
+        const pieceLength = Math.round(it.pieceLength * 1000) / 1000; // au millimètre
+        if (pieceLength <= 0) throw new AppError(`"${product.name}" : longueur de feuille invalide.`, 400);
+        return { ...it, unit: "feuille", unitFactor: pieceLength, pieceLength, baseQty: round3(it.quantity * pieceLength) };
+      }
       const wantsAlt = !!it.unit && !!product.altUnit && it.unit === product.altUnit;
       if (it.unit && it.unit !== product.unit && !wantsAlt) {
         throw new AppError(`Unité "${it.unit}" inconnue pour "${product.name}".`, 400);
@@ -157,7 +169,7 @@ router.post(
       if (!product.allowDecimal && !Number.isInteger(it.quantity)) {
         throw new AppError(`"${product.name}" se vend en quantités entières.`, 400);
       }
-      return { ...it, unit: wantsAlt ? product.altUnit! : null, unitFactor, baseQty: round3(it.quantity * unitFactor) };
+      return { ...it, unit: wantsAlt ? product.altUnit! : null, unitFactor, pieceLength: null, baseQty: round3(it.quantity * unitFactor) };
     });
 
     const subtotal = items.reduce((sum, it) => sum + it.quantity * it.unitPrice - it.discount, 0);
@@ -165,7 +177,7 @@ router.post(
 
     // Prix minimum : somme des prix revendeur (à défaut prix de vente) de toutes les lignes.
     // En dessous, seul un gérant/propriétaire peut valider (ou un caissier avec leur accord).
-    const minimumTotal = items.reduce((sum, it) => sum + it.quantity * minUnitPrice(productById.get(it.productId), !!it.unit, it.unitFactor), 0);
+    const minimumTotal = items.reduce((sum, it) => sum + it.quantity * minUnitPrice(productById.get(it.productId), !!it.unit, it.unitFactor, it.pieceLength != null), 0);
     let approvedBy: string | null = null;
     if (totalAmount < minimumTotal - 0.01 && !["PROPRIETAIRE", "GERANT", "SUPER_ADMIN"].includes(req.auth!.role)) {
       const approver = await verifyPriceApproval(companyId, req.auth!.userId, data.approval);
@@ -246,6 +258,7 @@ router.post(
               quantity: it.quantity,
               unit: it.unit,
               unitFactor: it.unitFactor,
+              pieceLength: it.pieceLength,
               unitPrice: it.unitPrice,
               discount: it.discount,
               total: it.quantity * it.unitPrice - it.discount,

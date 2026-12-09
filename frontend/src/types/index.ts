@@ -96,6 +96,7 @@ export interface Product {
   altUnitFactor?: number | null;
   altSellingPrice?: number | null;
   allowDecimal?: boolean;
+  soldByLength?: boolean; // tôles : vendues en « N feuilles de L m », prix au mètre
   purchasePrice: number;
   sellingPrice: number;
   wholesalePrice?: number | null;
@@ -119,6 +120,7 @@ export interface SaleItem {
   quantity: number;
   unit?: string | null; // unité de vente (null = unité de base du produit)
   unitFactor?: number;
+  pieceLength?: number | null; // tôles : longueur d'une feuille (m) ; quantity = nb de feuilles
   unitPrice: number;
   discount: number;
   total: number;
@@ -167,7 +169,7 @@ export interface DeliverySlip {
   deliveryStatus: DeliveryStatus;
   store: { id: string; name: string };
   customerName: string | null;
-  items: { id: string; productId: string; productName: string; sku: string | null; unit: string; allowDecimal: boolean; quantity: number; deliveredQty: number; remaining: number }[];
+  items: { id: string; productId: string; productName: string; sku: string | null; unit: string; pieceLength?: number | null; allowDecimal: boolean; quantity: number; deliveredQty: number; remaining: number }[];
   deliveries: { id: string; createdAt: string; userName: string | null; note: string | null; lines: { saleItemId: string; productName: string; quantity: number }[] }[];
 }
 
@@ -179,7 +181,7 @@ export interface PendingDelivery {
   deliveryStatus: DeliveryStatus;
   storeName: string;
   customerName: string | null;
-  remainingLines: { id: string; productName: string; unit: string; remaining: number }[];
+  remainingLines: { id: string; productName: string; unit: string; pieceLength?: number | null; remaining: number }[];
 }
 
 export interface Purchase {
