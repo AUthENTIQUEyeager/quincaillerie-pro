@@ -24,6 +24,34 @@ export function itemUnit(it: { unit?: string | null; product?: { unit?: string }
   return it.unit || it.product?.unit || "";
 }
 
+// ---- Tôles vendues à la longueur : quantity = nb de feuilles, pieceLength = longueur d'une feuille (m),
+// unitPrice = prix d'UNE feuille. Les documents affichent le prix au mètre.
+type LineLike = { quantity: number; unit?: string | null; pieceLength?: number | null; unitPrice?: number; product?: { unit?: string } | null };
+
+export function isLengthLine(it: { pieceLength?: number | null }): boolean {
+  return it.pieceLength != null && it.pieceLength > 0;
+}
+
+// « 7 feuilles de 10 m »
+export function sheetsText(sheets: number, length: number): string {
+  return `${formatQty(sheets)} feuille${sheets > 1 ? "s" : ""} de ${formatQty(length)} m`;
+}
+
+// Quantité lisible d'une ligne : « 7 feuilles de 10 m (70 m) » ou « 3 sacs »
+export function itemQtyText(it: LineLike): string {
+  if (isLengthLine(it)) {
+    return `${sheetsText(it.quantity, it.pieceLength!)} (${formatQty(it.quantity * it.pieceLength!)} m)`;
+  }
+  const u = itemUnit(it);
+  return `${formatQty(it.quantity)}${u ? ` ${u}` : ""}`;
+}
+
+// Prix affiché d'une ligne : prix au mètre pour les tôles, sinon prix unitaire
+export function itemShownPrice(it: LineLike): { price: number; per: string | null } {
+  if (isLengthLine(it)) return { price: (it.unitPrice ?? 0) / it.pieceLength!, per: "m" };
+  return { price: it.unitPrice ?? 0, per: null };
+}
+
 export function formatDate(date: string | Date): string {
   const d = typeof date === "string" ? new Date(date) : date;
   return new Intl.DateTimeFormat("fr-FR", { day: "2-digit", month: "short", year: "numeric" }).format(d);

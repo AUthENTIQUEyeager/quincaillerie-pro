@@ -153,7 +153,7 @@ router.get(
         select: {
           id: true, number: true, deliveryNumber: true, type: true, status: true, totalAmount: true, paidAmount: true, createdAt: true,
           customer: { select: { name: true } }, user: { select: { name: true } },
-          items: { select: { quantity: true, unit: true, product: { select: { name: true } } } },
+          items: { select: { quantity: true, unit: true, pieceLength: true, product: { select: { name: true } } } },
         },
       }),
       prisma.purchase.findMany({
@@ -243,7 +243,12 @@ router.get(
       sales: sales.map((s) => ({
         id: s.id, number: s.number, deliveryNumber: s.deliveryNumber, type: s.type, status: s.status, time: s.createdAt,
         customer: s.customer?.name ?? null, cashier: s.user?.name ?? null, total: s.totalAmount, paid: s.paidAmount,
-        items: s.items.map((i) => `${i.quantity} ${i.unit || ""} ${i.product?.name ?? ""}`.replace(/\s+/g, " ").trim()),
+        items: s.items.map((i) =>
+          (i.pieceLength
+            ? `${i.quantity} feuille${i.quantity > 1 ? "s" : ""} de ${i.pieceLength} m ${i.product?.name ?? ""}`
+            : `${i.quantity} ${i.unit || ""} ${i.product?.name ?? ""}`
+          ).replace(/\s+/g, " ").trim()
+        ),
       })),
       purchases: purchases.map((p) => ({ id: p.id, number: p.number, time: p.createdAt, supplier: p.supplier?.name ?? null, total: p.totalAmount, paid: p.paidAmount })),
       expenses: expenses.map((e) => ({ id: e.id, time: e.createdAt, category: e.category, label: e.label, amount: e.amount })),

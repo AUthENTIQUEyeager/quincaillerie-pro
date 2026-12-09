@@ -31,6 +31,7 @@ const emptyForm = {
   altUnitFactor: "",
   altSellingPrice: "",
   allowDecimal: false,
+  soldByLength: false,
   description: "",
   purchasePrice: 0,
   sellingPrice: 0,
@@ -90,7 +91,8 @@ export default function ProductsPage() {
         altUnit: form.altUnit.trim() || null,
         altUnitFactor: form.altUnit.trim() && form.altUnitFactor ? Number(String(form.altUnitFactor).replace(",", ".")) : null,
         altSellingPrice: form.altUnit.trim() && form.altSellingPrice !== "" ? Number(String(form.altSellingPrice).replace(",", ".")) : null,
-        allowDecimal: form.allowDecimal,
+        allowDecimal: form.allowDecimal || form.soldByLength,
+        soldByLength: form.soldByLength,
       };
       if (payload.altUnit && !payload.altUnitFactor) throw new Error("Indiquez combien d'unités de base contient la 2e unité.");
       if (editing) return api.put(`/products/${editing.id}`, payload);
@@ -138,6 +140,7 @@ export default function ProductsPage() {
       altUnitFactor: p.altUnitFactor?.toString() || "",
       altSellingPrice: p.altSellingPrice?.toString() || "",
       allowDecimal: !!p.allowDecimal,
+      soldByLength: !!p.soldByLength,
       description: p.description || "",
       purchasePrice: p.purchasePrice,
       sellingPrice: p.sellingPrice,
@@ -258,6 +261,29 @@ export default function ProductsPage() {
                 <div>
                   <Label>Unité</Label>
                   <Input value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })} placeholder="unité, kg, sac..." />
+                </div>
+                <div className="col-span-2 rounded-md border border-border p-3">
+                  <label className="flex items-center gap-2 text-sm font-medium">
+                    <input
+                      type="checkbox"
+                      checked={form.soldByLength}
+                      onChange={(e) =>
+                        setForm({
+                          ...form,
+                          soldByLength: e.target.checked,
+                          // Stock et prix au mètre linéaire
+                          ...(e.target.checked ? { unit: "m", allowDecimal: true } : {}),
+                        })
+                      }
+                      className="h-4 w-4 rounded border-input"
+                    />
+                    Vendu à la longueur (tôles coupées à la demande)
+                  </label>
+                  {form.soldByLength && (
+                    <p className="mt-1.5 text-xs text-muted-foreground">
+                      Stock compté en mètres, prix saisis <b>au mètre</b>. À la caisse on saisit « nombre de feuilles × longueur » (ex. 7 feuilles de 10 m = 70 m).
+                    </p>
+                  )}
                 </div>
                 <div className="col-span-2 rounded-md border border-border p-3">
                   <p className="mb-2 text-sm font-medium">Vendre aussi dans une autre mesure (facultatif)</p>

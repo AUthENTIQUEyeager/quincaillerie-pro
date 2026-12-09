@@ -10,7 +10,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/common/EmptyState";
-import { formatCurrency, formatDeliveryNumber, formatQty, itemUnit, paymentLabel } from "@/lib/utils";
+import { formatCurrency, formatDeliveryNumber, formatQty, itemQtyText, paymentLabel } from "@/lib/utils";
 import { PaperSizeSelect } from "@/components/common/PaperSizeSelect";
 import { printDeliveryNote, printPickupSlip, printSaleBundle, printSaleDocument } from "@/lib/printDocument";
 import toast from "react-hot-toast";
@@ -31,7 +31,10 @@ interface CartLine {
   key: string;
   product: Product;
   unit: string | null; // null = unité de base du produit, sinon la 2e unité (tonne, paquet...)
-  qty: string; // texte saisi (permet de taper 2,5)
+  qty: string; // texte saisi (permet de taper 2,5) ; nombre de feuilles pour une tôle
+  // Tôles vendues à la longueur : longueur d'une feuille en m (texte saisi). null = ligne normale.
+  // Dans ce cas unitPrice est le prix AU MÈTRE.
+  length: string | null;
   unitPrice: number;
   discount: number;
   priceTier: PriceTier;
@@ -56,13 +59,29 @@ function qtyOf(l: CartLine): number {
   const n = Number(l.qty.replace(",", "."));
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
+// Longueur d'une feuille saisie (0 si invalide)
+function lengthOf(l: CartLine): number {
+  if (l.length === null) return 0;
+  const n = Number(l.length.replace(",", "."));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+// Mètres vendus sur une ligne de tôle (feuilles x longueur)
+function metersOf(l: CartLine): number {
+  return round3(qtyOf(l) * lengthOf(l));
+}
+// Montant d'une ligne
+function lineAmount(l: CartLine): number {
+  return (l.length !== null ? metersOf(l) : qtyOf(l)) * l.unitPrice - l.discount;
+}
 // Quantité retirée du stock, en unité de base
 function baseQtyOf(l: CartLine): number {
+  if (l.length !== null) return metersOf(l);
   return round3(qtyOf(l) * (l.unit ? l.product.altUnitFactor ?? 1 : 1));
 }
 // Prix minimum d'une ligne : prix revendeur (à défaut prix de vente normal) pour l'unité vendue.
 function minLineTotal(l: CartLine): number {
   const p = l.product;
+  if (l.length !== null) return metersOf(l) * (p.resellerPrice ?? p.sellingPrice);
   const factor = p.altUnitFactor ?? 1;
   const unitMin = l.unit
     ? p.resellerPrice != null
@@ -74,6 +93,12 @@ function minLineTotal(l: CartLine): number {
 function qtyError(l: CartLine): string | null {
   const q = qtyOf(l);
   if (q <= 0) return "Quantité invalide";
+  if (l.length !== null) {
+    if (!Number.isInteger(q)) return "Nombre de feuilles entier uniquement";
+    if (lengthOf(l) <= 0) return "Saisissez la longueur d'une feuille";
+    if (lengthOf(l) > 100) return "Longueur trop grande (100 m max)";
+    return null;
+  }
   if (!l.product.allowDecimal && !Number.isInteger(q)) return "Quantité entière uniquement";
   return null;
 }
@@ -145,14 +170,21 @@ export default function SalesPosPage() {
 
   function addToCart(product: Product) {
     setCart((prev) => {
+      // Tôle : chaque ajout crée une nouvelle ligne (une longueur par ligne : 7 x 10 m, 8 x 4,5 m...)
+      if (product.soldByLength) {
+        return [
+          ...prev,
+          { key: Math.random().toString(36).slice(2), product, unit: null, qty: "1", length: "", unitPrice: product.sellingPrice, discount: 0, priceTier: "VENTE" },
+        ];
+      }
       // Même produit, même unité : on augmente la quantité de la ligne existante
-      const existing = prev.find((l) => l.product.id === product.id && l.unit === null);
+      const existing = prev.find((l) => l.product.id === product.id && l.unit === null && l.length === null);
       if (existing) {
         return prev.map((l) => (l.key === existing.key ? { ...l, qty: String(round3(qtyOf(l) + 1)) } : l));
       }
       return [
         ...prev,
-        { key: Math.random().toString(36).slice(2), product, unit: null, qty: "1", unitPrice: product.sellingPrice, discount: 0, priceTier: "VENTE" },
+        { key: Math.random().toString(36).slice(2), product, unit: null, qty: "1", length: null, unitPrice: product.sellingPrice, discount: 0, priceTier: "VENTE" },
       ];
     });
   }
@@ -172,6 +204,12 @@ export default function SalesPosPage() {
   function setQtyText(key: string, text: string) {
     if (!/^\d*[.,]?\d*$/.test(text)) return;
     setCart((prev) => prev.map((l) => (l.key === key ? { ...l, qty: text } : l)));
+  }
+
+  // Longueur d'une feuille de tôle (accepte la virgule)
+  function setLengthText(key: string, text: string) {
+    if (!/^\d*[.,]?\d*$/.test(text)) return;
+    setCart((prev) => prev.map((l) => (l.key === key ? { ...l, length: text } : l)));
   }
 
   function setLineUnit(key: string, unit: string | null) {
@@ -202,7 +240,7 @@ export default function SalesPosPage() {
   }, [cart]);
   const cartHasInvalidQty = cart.some((l) => qtyError(l) !== null);
 
-  const subtotal = cart.reduce((sum, l) => sum + qtyOf(l) * l.unitPrice - l.discount, 0);
+  const subtotal = cart.reduce((sum, l) => sum + lineAmount(l), 0);
   // Total à facturer : par défaut le total au prix normal, mais la caissière peut le saisir directement
   // (plus haut sans limite, plus bas jusqu'au minimum = somme des prix revendeur).
   const [customTotal, setCustomTotal] = useState("");
@@ -284,7 +322,12 @@ export default function SalesPosPage() {
         storeId: effectiveStoreId,
         customerId: debtorId,
         type: saleType,
-        items: cart.map((l) => ({ productId: l.product.id, quantity: qtyOf(l), unit: l.unit, unitPrice: l.unitPrice, discount: l.discount })),
+        items: cart.map((l) =>
+          l.length !== null
+            ? // Tôle : quantité = feuilles, prix envoyé = prix d'UNE feuille (prix au mètre x longueur)
+              { productId: l.product.id, quantity: qtyOf(l), pieceLength: lengthOf(l), unitPrice: l.unitPrice * lengthOf(l), discount: l.discount }
+            : { productId: l.product.id, quantity: qtyOf(l), unit: l.unit, unitPrice: l.unitPrice, discount: l.discount }
+        ),
         discount: Math.round(adjustment * 100) / 100,
         paidAmount: lines.reduce((sum, l) => sum + l.amount, 0),
         payments: lines,
@@ -366,6 +409,7 @@ export default function SalesPosPage() {
                   {formatQty(p.totalStock ?? 0)} {p.unit}
                 </Badge>
                 {p.altUnit && <span className="mt-1 text-[11px] text-muted-foreground">Aussi en {p.altUnit}</span>}
+                {p.soldByLength && <span className="mt-1 text-[11px] text-muted-foreground">Prix au mètre · vendu en feuilles</span>}
               </button>
             ))}
             {!filteredProducts.length && (
@@ -400,7 +444,7 @@ export default function SalesPosPage() {
                 ) : (
                   cart.map((l) => {
                     const err = qtyError(l);
-                    const unitLabel = l.unit ?? l.product.unit;
+                    const unitLabel = l.length !== null ? "m" : l.unit ?? l.product.unit;
                     const overStock = (stockDemand.get(l.product.id) ?? 0) > (l.product.totalStock ?? 0) + 1e-9;
                     return (
                       <div key={l.key} className="space-y-1.5 rounded-md border border-border p-2">
@@ -431,7 +475,9 @@ export default function SalesPosPage() {
                           <Button variant="outline" size="icon" className="h-7 w-7 shrink-0" onClick={() => stepQty(l.key, 1)} aria-label="Plus">
                             <Plus className="h-3 w-3" />
                           </Button>
-                          {l.product.altUnit ? (
+                          {l.length !== null ? (
+                            <span className="text-xs text-muted-foreground">{qtyOf(l) > 1 ? "feuilles" : "feuille"}</span>
+                          ) : l.product.altUnit ? (
                             <Select value={l.unit ?? ""} onChange={(e) => setLineUnit(l.key, e.target.value || null)} className="h-7 min-w-0 flex-1 px-1.5 text-xs">
                               <option value="">{l.product.unit}</option>
                               <option value={l.product.altUnit}>
@@ -441,8 +487,26 @@ export default function SalesPosPage() {
                           ) : (
                             <span className="text-xs text-muted-foreground">{l.product.unit}</span>
                           )}
-                          <span className="ml-auto shrink-0 text-sm font-medium tabular-nums">{formatCurrency(qtyOf(l) * l.unitPrice - l.discount, currency)}</span>
+                          <span className="ml-auto shrink-0 text-sm font-medium tabular-nums">{formatCurrency(lineAmount(l), currency)}</span>
                         </div>
+                        {l.length !== null && (
+                          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                            <span>de</span>
+                            <Input
+                              type="text"
+                              inputMode="decimal"
+                              value={l.length}
+                              onChange={(e) => setLengthText(l.key, e.target.value)}
+                              onFocus={(e) => e.target.select()}
+                              placeholder="long."
+                              aria-label="Longueur d'une feuille (m)"
+                              autoFocus={l.length === ""}
+                              className={"h-7 w-16 px-1 text-center text-sm tabular-nums " + (err ? "border-destructive" : "")}
+                            />
+                            <span>m</span>
+                            {lengthOf(l) > 0 && <span className="ml-auto whitespace-nowrap font-medium text-foreground tabular-nums">= {formatQty(metersOf(l))} m</span>}
+                          </div>
+                        )}
                         {err && <p className="text-xs font-medium text-destructive">{err}</p>}
                         {!err && overStock && saleType === "VENTE" && (
                           <p className="text-xs font-medium text-warning">
@@ -650,7 +714,7 @@ export default function SalesPosPage() {
               {receiptSale.items.map((it) => (
                 <div key={it.id} className="flex justify-between">
                   <span>
-                    {formatQty(it.quantity)} {itemUnit(it)} x {it.product?.name || it.productId}
+                    {itemQtyText(it)} x {it.product?.name || it.productId}
                   </span>
                   <span>{formatCurrency(it.total, currency)}</span>
                 </div>

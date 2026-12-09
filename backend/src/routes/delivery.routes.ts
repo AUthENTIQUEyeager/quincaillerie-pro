@@ -48,12 +48,17 @@ function toSlip(sale: any) {
     productName: (it.product?.name ?? it.productId) as string,
     sku: (it.product?.sku ?? null) as string | null,
     unit: (it.unit || it.product?.unit || "") as string,
-    allowDecimal: !!it.product?.allowDecimal,
+    // Tôles : on remet des feuilles entières de cette longueur (m)
+    pieceLength: (it.pieceLength ?? null) as number | null,
+    allowDecimal: !!it.product?.allowDecimal && it.pieceLength == null,
     quantity: it.quantity as number,
     deliveredQty: it.deliveredQty as number,
     remaining: Math.max(round3(it.quantity - it.deliveredQty), 0),
   }));
-  const nameByItem = new Map<string, string>(items.map((i: any) => [i.id, i.productName] as [string, string]));
+  // Historique des remises : pour une tôle, on précise la longueur des feuilles remises.
+  const nameByItem = new Map<string, string>(
+    items.map((i: any) => [i.id, i.pieceLength ? `${i.productName} (feuilles de ${i.pieceLength} m)` : i.productName] as [string, string])
+  );
 
   return {
     id: sale.id as string,
@@ -173,7 +178,7 @@ router.post(
           const name: string = item.product?.name ?? "produit";
           const qty = round3(line.quantity);
           if (qty <= 0) throw new AppError(`Quantité invalide pour "${name}".`, 400);
-          if (!item.product?.allowDecimal && !Number.isInteger(qty)) {
+          if ((!item.product?.allowDecimal || item.pieceLength != null) && !Number.isInteger(qty)) {
             throw new AppError(`"${name}" se remet en quantités entières.`, 400);
           }
 
@@ -277,6 +282,7 @@ router.get(
             id: it.id,
             productName: it.product.name,
             unit: it.unit || it.product.unit,
+            pieceLength: it.pieceLength,
             remaining: Math.max(round3(it.quantity - it.deliveredQty), 0),
           }))
           .filter((l) => l.remaining > 0),

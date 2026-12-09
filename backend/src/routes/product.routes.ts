@@ -27,6 +27,7 @@ const productSchema = z.object({
   altUnitFactor: z.number().positive().optional().nullable(),
   altSellingPrice: z.number().min(0).optional().nullable(),
   allowDecimal: z.boolean().default(false),
+  soldByLength: z.boolean().default(false),
   purchasePrice: z.number().min(0).default(0),
   sellingPrice: z.number().min(0).default(0),
   wholesalePrice: z.number().min(0).optional().nullable(),
