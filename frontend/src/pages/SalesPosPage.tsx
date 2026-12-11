@@ -39,7 +39,6 @@ interface CartLine {
   // Rabais sur la ligne : texte saisi, en montant ou en % du montant de la ligne
   discText: string;
   discPct: boolean;
-  discOpen: boolean; // le champ rabais n'apparaît qu'après un clic sur « Rabais »
   priceTier: PriceTier;
 }
 
@@ -210,7 +209,7 @@ export default function SalesPosPage() {
       if (product.soldByLength) {
         return [
           ...prev,
-          { key: Math.random().toString(36).slice(2), product, unit: null, qty: "1", length: "", unitPrice: product.sellingPrice, discText: "", discPct: false, discOpen: false, priceTier: "VENTE" },
+          { key: Math.random().toString(36).slice(2), product, unit: null, qty: "1", length: "", unitPrice: product.sellingPrice, discText: "", discPct: false, priceTier: "VENTE" },
         ];
       }
       // Même produit, même unité : on augmente la quantité de la ligne existante
@@ -220,7 +219,7 @@ export default function SalesPosPage() {
       }
       return [
         ...prev,
-        { key: Math.random().toString(36).slice(2), product, unit: null, qty: "1", length: null, unitPrice: product.sellingPrice, discText: "", discPct: false, discOpen: false, priceTier: "VENTE" },
+        { key: Math.random().toString(36).slice(2), product, unit: null, qty: "1", length: null, unitPrice: product.sellingPrice, discText: "", discPct: false, priceTier: "VENTE" },
       ];
     });
   }
@@ -269,9 +268,9 @@ export default function SalesPosPage() {
     if (!/^\d*[.,]?\d*$/.test(text)) return;
     setCart((prev) => prev.map((l) => (l.key === key ? { ...l, discText: text } : l)));
   }
-  // Ouvre le champ rabais, ou le ferme en annulant le rabais
-  function toggleDisc(key: string, open: boolean) {
-    setCart((prev) => prev.map((l) => (l.key === key ? { ...l, discOpen: open, discText: open ? l.discText : "", discPct: open ? l.discPct : false } : l)));
+  // Efface le rabais d'une ligne
+  function clearDisc(key: string) {
+    setCart((prev) => prev.map((l) => (l.key === key ? { ...l, discText: "", discPct: false } : l)));
   }
   function setDiscPct(key: string, pct: boolean) {
     setCart((prev) => prev.map((l) => (l.key === key ? { ...l, discPct: pct } : l)));
@@ -586,50 +585,44 @@ export default function SalesPosPage() {
                               </>
                             )}
                           </Select>
-                          {!l.discOpen && (
-                            <Button type="button" variant="outline" size="sm" className="ml-auto h-6 shrink-0 px-2 text-[11px]" onClick={() => toggleDisc(l.key, true)}>
-                              <Plus className="h-3 w-3" />
-                              Rabais
+                        </div>
+                        {/* Champ rabais toujours visible sur chaque ligne */}
+                        <div className="flex items-center gap-1.5 text-xs">
+                          <Input
+                            type="text"
+                            inputMode="decimal"
+                            value={l.discText}
+                            onChange={(e) => setDiscText(l.key, e.target.value)}
+                            onFocus={(e) => e.target.select()}
+                            placeholder="Rabais"
+                            aria-label="Rabais sur la ligne"
+                            className={"h-6 w-20 min-w-0 flex-1 px-1 text-right text-xs tabular-nums " + (discError(l) ? "border-destructive" : "")}
+                          />
+                          <div className="flex shrink-0 overflow-hidden rounded border border-border">
+                            {([[false, currency === "XOF" || currency === "XAF" ? "FCFA" : currency], [true, "%"]] as const).map(([pct, label]) => (
+                              <button
+                                key={label}
+                                type="button"
+                                onClick={() => setDiscPct(l.key, pct)}
+                                className={"px-1.5 py-0.5 text-[11px] font-medium " + (l.discPct === pct ? "bg-primary text-primary-foreground" : "hover:bg-secondary")}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                          {l.discText.trim() !== "" && (
+                            <Button type="button" variant="ghost" size="icon" className="ml-auto h-6 w-6 shrink-0" onClick={() => clearDisc(l.key)} aria-label="Effacer le rabais" title="Effacer le rabais">
+                              <X className="h-3 w-3" />
                             </Button>
                           )}
                         </div>
-                        {l.discOpen && (
-                          <div className="flex items-center gap-1.5 text-xs">
-                            <Input
-                              type="text"
-                              inputMode="decimal"
-                              value={l.discText}
-                              onChange={(e) => setDiscText(l.key, e.target.value)}
-                              onFocus={(e) => e.target.select()}
-                              autoFocus
-                              placeholder="Rabais"
-                              aria-label="Rabais sur la ligne"
-                              className={"h-6 w-20 min-w-0 flex-1 px-1 text-right text-xs tabular-nums " + (discError(l) ? "border-destructive" : "")}
-                            />
-                            <div className="flex shrink-0 overflow-hidden rounded border border-border">
-                              {([[false, currency === "XOF" || currency === "XAF" ? "FCFA" : currency], [true, "%"]] as const).map(([pct, label]) => (
-                                <button
-                                  key={label}
-                                  type="button"
-                                  onClick={() => setDiscPct(l.key, pct)}
-                                  className={"px-1.5 py-0.5 text-[11px] font-medium " + (l.discPct === pct ? "bg-primary text-primary-foreground" : "hover:bg-secondary")}
-                                >
-                                  {label}
-                                </button>
-                              ))}
-                            </div>
-                            <Button type="button" variant="ghost" size="icon" className="ml-auto h-6 w-6 shrink-0" onClick={() => toggleDisc(l.key, false)} aria-label="Retirer le rabais" title="Retirer le rabais">
-                              <X className="h-3 w-3" />
-                            </Button>
-                          </div>
-                        )}
-                        {l.discOpen && lineDiscount(l) > 0 && (
+                        {lineDiscount(l) > 0 && (
                           <p className="text-xs text-muted-foreground tabular-nums">
                             <span className="line-through">{formatCurrency(lineGross(l), currency)}</span>{" "}
                             <span className="font-medium text-warning">−{formatCurrency(lineDiscount(l), currency)}</span>
                           </p>
                         )}
-                        {l.discOpen && discError(l) && <p className="text-xs font-medium text-destructive">{discError(l)}</p>}
+                        {discError(l) && <p className="text-xs font-medium text-destructive">{discError(l)}</p>}
                       </div>
                     );
                   })
