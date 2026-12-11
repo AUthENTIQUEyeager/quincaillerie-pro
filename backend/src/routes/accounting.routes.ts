@@ -270,7 +270,12 @@ router.get(
     const where: any = {
       status: "VALIDEE",
       type: "VENTE",
-      OR: [{ discount: { not: 0 } }, { items: { some: { discount: { gt: 0 } } } }, { priceApprovedBy: { not: null } }],
+      OR: [
+        { discount: { not: 0 } },
+        { items: { some: { discount: { gt: 0 } } } },
+        { items: { some: { priceDiscount: { gt: 0 } } } },
+        { priceApprovedBy: { not: null } },
+      ],
     };
     if (companyId) where.companyId = companyId;
     if (from || to) {
@@ -299,6 +304,7 @@ router.get(
             pieceLength: true,
             unitPrice: true,
             discount: true,
+            priceDiscount: true,
             product: { select: { name: true, unit: true } },
           },
         },
@@ -306,11 +312,14 @@ router.get(
     });
 
     let lineDiscounts = 0;
+    let priceDiscounts = 0;
     let totalDiscounts = 0;
     let markups = 0;
     const rows = sales.map((s) => {
       const itemDiscount = s.items.reduce((sum, it) => sum + it.discount, 0);
+      const priceDiscount = s.items.reduce((sum, it) => sum + it.priceDiscount, 0);
       lineDiscounts += itemDiscount;
+      priceDiscounts += priceDiscount;
       if (s.discount > 0) totalDiscounts += s.discount;
       else markups += -s.discount;
       return {
@@ -320,12 +329,13 @@ router.get(
         customer: s.customer,
         seller: s.user?.name ?? null,
         priceApprovedBy: s.priceApprovedBy,
-        normalTotal: s.subtotal + itemDiscount,
+        normalTotal: s.subtotal + itemDiscount + priceDiscount,
         itemDiscount,
+        priceDiscount,
         totalDiscount: s.discount,
         totalAmount: s.totalAmount,
         items: s.items
-          .filter((it) => it.discount > 0)
+          .filter((it) => it.discount > 0 || it.priceDiscount > 0)
           .map((it) => ({
             name: it.product.name,
             quantity: it.quantity,
@@ -334,12 +344,14 @@ router.get(
             pieceLength: it.pieceLength,
             unitPrice: it.unitPrice,
             discount: it.discount,
+            priceDiscount: it.priceDiscount,
           })),
       };
     });
     const round2 = (n: number) => Math.round(n * 100) / 100;
     res.json({
       lineDiscounts: round2(lineDiscounts),
+      priceDiscounts: round2(priceDiscounts),
       totalDiscounts: round2(totalDiscounts),
       markups: round2(markups),
       belowMinimumCount: sales.filter((s) => s.priceApprovedBy).length,

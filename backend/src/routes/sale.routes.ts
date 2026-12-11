@@ -161,7 +161,7 @@ router.post(
         if (!Number.isInteger(it.quantity)) throw new AppError(`"${product.name}" : le nombre de feuilles doit être entier.`, 400);
         const pieceLength = Math.round(it.pieceLength * 1000) / 1000; // au millimètre
         if (pieceLength <= 0) throw new AppError(`"${product.name}" : longueur de feuille invalide.`, 400);
-        return { ...it, unit: "feuille", unitFactor: pieceLength, pieceLength, baseQty: round3(it.quantity * pieceLength) };
+        return { ...it, unit: "feuille", unitFactor: pieceLength, pieceLength, baseQty: round3(it.quantity * pieceLength), normalUnitPrice: product.sellingPrice * pieceLength };
       }
       const wantsAlt = !!it.unit && !!product.altUnit && it.unit === product.altUnit;
       if (it.unit && it.unit !== product.unit && !wantsAlt) {
@@ -171,7 +171,9 @@ router.post(
       if (!product.allowDecimal && !Number.isInteger(it.quantity)) {
         throw new AppError(`"${product.name}" se vend en quantités entières.`, 400);
       }
-      return { ...it, unit: wantsAlt ? product.altUnit! : null, unitFactor, pieceLength: null, baseQty: round3(it.quantity * unitFactor) };
+      // Prix de vente normal de l'unité vendue (sert à mesurer le rabais de tarif)
+      const normalUnitPrice = wantsAlt ? product.altSellingPrice ?? product.sellingPrice * unitFactor : product.sellingPrice;
+      return { ...it, unit: wantsAlt ? product.altUnit! : null, unitFactor, pieceLength: null, baseQty: round3(it.quantity * unitFactor), normalUnitPrice };
     });
 
     // Rabais par ligne : jamais plus que le montant de la ligne.
@@ -280,6 +282,7 @@ router.post(
               pieceLength: it.pieceLength,
               unitPrice: it.unitPrice,
               discount: it.discount,
+              priceDiscount: Math.max(0, Math.round((it.normalUnitPrice - it.unitPrice) * it.quantity * 100) / 100),
               total: it.quantity * it.unitPrice - it.discount,
             })),
           },

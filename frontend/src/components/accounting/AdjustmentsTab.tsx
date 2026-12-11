@@ -20,12 +20,14 @@ interface AdjustmentRow {
   priceApprovedBy: string | null;
   normalTotal: number;
   itemDiscount: number;
+  priceDiscount: number; // rabais de tarif (prix plus bas que le prix de vente normal)
   totalDiscount: number; // > 0 : remise sur le total ; < 0 : majoration
   totalAmount: number;
-  items: { name: string; quantity: number; unit?: string | null; pieceLength?: number | null; unitPrice: number; discount: number; product: { unit: string } }[];
+  items: { name: string; quantity: number; unit?: string | null; pieceLength?: number | null; unitPrice: number; discount: number; priceDiscount: number; product: { unit: string } }[];
 }
 interface Adjustments {
   lineDiscounts: number;
+  priceDiscounts: number;
   totalDiscounts: number;
   markups: number;
   belowMinimumCount: number;
@@ -57,7 +59,7 @@ export function AdjustmentsTab() {
   function exportCsv() {
     if (!data) return;
     downloadCsv(`rabais-${new Date().toISOString().slice(0, 10)}.csv`, [
-      ["Date", "Vente", "Client", "Téléphone", "Vendeur", "Prix normal", "Rabais produits", "Remise sur total", "Majoration", "Total facturé", "Sous le minimum autorisé par", "Détail"],
+      ["Date", "Vente", "Client", "Téléphone", "Vendeur", "Prix normal", "Rabais de tarif", "Rabais produits", "Rabais sur total", "Majoration", "Total facturé", "Sous le minimum autorisé par", "Détail"],
       ...data.rows.map((r) => [
         formatDateTime(r.createdAt),
         r.number,
@@ -65,12 +67,13 @@ export function AdjustmentsTab() {
         r.customer?.phone ?? "",
         r.seller ?? "",
         r.normalTotal,
+        r.priceDiscount,
         r.itemDiscount,
         r.totalDiscount > 0 ? r.totalDiscount : 0,
         r.totalDiscount < 0 ? -r.totalDiscount : 0,
         r.totalAmount,
         r.priceApprovedBy ?? "",
-        r.items.map((it) => `${it.name} ${itemQtyText(it)} : -${it.discount}`).join(" ; "),
+        r.items.map((it) => `${it.name} ${itemQtyText(it)} : -${it.priceDiscount + it.discount}`).join(" ; "),
       ]),
     ]);
   }
@@ -94,9 +97,10 @@ export function AdjustmentsTab() {
 
       {isLoading || !data ? null : (
         <>
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-            <StatCard label="Rabais sur les produits" value={formatCurrency(data.lineDiscounts, currency)} icon={BadgePercent} tone="warning" />
-            <StatCard label="Remises sur le total" value={formatCurrency(data.totalDiscounts, currency)} icon={TrendingDown} tone="warning" />
+          <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5">
+            <StatCard label="Rabais de tarif" value={formatCurrency(data.priceDiscounts, currency)} icon={BadgePercent} tone="warning" />
+            <StatCard label="Rabais saisis sur les produits" value={formatCurrency(data.lineDiscounts, currency)} icon={BadgePercent} tone="warning" />
+            <StatCard label="Rabais sur le total" value={formatCurrency(data.totalDiscounts, currency)} icon={TrendingDown} tone="warning" />
             <StatCard label="Majorations" value={formatCurrency(data.markups, currency)} icon={TrendingUp} tone="success" />
             <StatCard label="Ventes sous le minimum" value={String(data.belowMinimumCount)} icon={ShieldCheck} />
           </div>
@@ -143,12 +147,18 @@ export function AdjustmentsTab() {
                           <TableCell className="space-y-0.5 text-xs">
                             {r.items.map((it, i) => (
                               <div key={i}>
-                                Rabais {it.name} ({itemQtyText(it)}) : <span className="font-medium">−{formatCurrency(it.discount, currency)}</span>
+                                Rabais {it.name} ({itemQtyText(it)}) : <span className="font-medium">−{formatCurrency(it.priceDiscount + it.discount, currency)}</span>
+                                {it.priceDiscount > 0 && it.discount > 0 && (
+                                  <span className="text-muted-foreground">
+                                    {" "}
+                                    (tarif −{formatCurrency(it.priceDiscount, currency)}, saisi −{formatCurrency(it.discount, currency)})
+                                  </span>
+                                )}
                               </div>
                             ))}
                             {r.totalDiscount > 0.005 && (
                               <div>
-                                Remise sur le total : <span className="font-medium">−{formatCurrency(r.totalDiscount, currency)}</span>
+                                Rabais sur le total : <span className="font-medium">−{formatCurrency(r.totalDiscount, currency)}</span>
                               </div>
                             )}
                             {r.totalDiscount < -0.005 && (
