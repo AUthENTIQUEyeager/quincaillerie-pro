@@ -161,12 +161,12 @@ export function buildProformaHtml(sale: Sale, company: Company): string {
     </div>
   </div>
   <table>
-    <thead><tr><th class="c">#</th><th>Désignation</th><th class="r">Qté</th><th class="r">Prix unitaire</th><th class="r">Remise</th><th class="r">Montant</th></tr></thead>
+    <thead><tr><th class="c">#</th><th>Désignation</th><th class="r">Qté</th><th class="r">Prix unitaire</th><th class="r">Rabais</th><th class="r">Montant</th></tr></thead>
     <tbody>${rows}</tbody>
   </table>
   <div class="totals">
     <div><span>Sous-total</span><span>${money(sale.subtotal)}</span></div>
-    ${sale.discount > 0 ? `<div><span>Remise</span><span>- ${money(sale.discount)}</span></div>` : sale.discount < 0 ? `<div><span>Majoration</span><span>+ ${money(-sale.discount)}</span></div>` : ""}
+    ${sale.discount > 0 ? `<div><span>Rabais sur le total</span><span>- ${money(sale.discount)}</span></div>` : sale.discount < 0 ? `<div><span>Majoration</span><span>+ ${money(-sale.discount)}</span></div>` : ""}
     <div class="grand"><span>TOTAL</span><span>${money(sale.totalAmount)}</span></div>
   </div>
   ${sale.type === "DEVIS" ? `<p class="note">Ce devis proforma ne constitue pas une facture. Les prix peuvent évoluer ; le stock n'est pas réservé tant que la vente n'est pas validée.</p>` : ""}
@@ -192,7 +192,7 @@ export function buildReceiptHtml(sale: Sale, company: Company): string {
           isLengthLine(it)
             ? `${esc(sheetsText(it.quantity, it.pieceLength!))} = ${esc(formatQty(it.quantity * it.pieceLength!))} m x ${money(itemShownPrice(it).price)}/m`
             : `${esc(formatQty(it.quantity))}${itemUnit(it) ? ` ${esc(itemUnit(it))}` : ""} x ${money(it.unitPrice)}`
-        }${it.discount > 0 ? ` (remise ${money(it.discount)})` : ""}</span><span class="b">${money(it.total)}</span></div>
+        }${it.discount > 0 ? ` (rabais - ${money(it.discount)})` : ""}</span><span class="b">${money(it.total)}</span></div>
       </div>`
     )
     .join("");
@@ -236,7 +236,7 @@ export function buildReceiptHtml(sale: Sale, company: Company): string {
   <div class="sep"></div>
   ${items}
   <div class="sep"></div>
-  ${sale.discount > 0 ? `<div class="row"><span>Remise</span><span>- ${money(sale.discount)}</span></div>` : sale.discount < 0 ? `<div class="row"><span>Majoration</span><span>+ ${money(-sale.discount)}</span></div>` : ""}
+  ${sale.discount > 0 ? `<div class="row"><span>Rabais sur le total</span><span>- ${money(sale.discount)}</span></div>` : sale.discount < 0 ? `<div class="row"><span>Majoration</span><span>+ ${money(-sale.discount)}</span></div>` : ""}
   <div class="row total"><span>TOTAL</span><span>${money(sale.totalAmount)}</span></div>
   ${
     sale.type === "VENTE"
@@ -326,7 +326,7 @@ function deliveryNoteParts(sale: Sale, company: Company, paper: PaperSize): Part
   const rows = sale.items.map(
     (it) => `
       <tr>
-        <td>${esc(it.product?.name ?? it.productId)}</td>
+        <td>${esc(it.product?.name ?? it.productId)}${it.discount > 0 ? `<div style="font-size:10px">Rabais : - ${money(it.discount)}</div>` : ""}</td>
         <td class="r">${qtyCell(it)}</td>
         <td class="r">${priceCell(it, money)}</td>
         <td class="r b">${money(it.total)}</td>
@@ -404,6 +404,7 @@ function deliveryNoteParts(sale: Sale, company: Company, paper: PaperSize): Part
     <thead><tr><th>DESIGNATIONS</th><th style="width:20%">QUANT</th><th style="width:20%">P. UNIT</th><th style="width:22%">P. TOTAL</th></tr></thead>
     <tbody>${rows.join("")}</tbody>
   </table>
+  ${sale.discount > 0.005 ? `<div class="bl-pay">Rabais sur le total : - ${money(sale.discount)}</div>` : sale.discount < -0.005 ? `<div class="bl-pay">Majoration : + ${money(-sale.discount)}</div>` : ""}
   <div class="bl-total"><div class="label">TOTAL</div><div class="value">${money(sale.totalAmount)}</div></div>
   ${remaining > 0.0001 ? `<div class="bl-pay">Payé : ${money(sale.paidAmount)} — <b>Reste à payer : ${money(remaining)}</b></div>` : ""}
   <div class="bl-footer">${company.receiptFooter ? multiline(company.receiptFooter) : "Merci de votre confiance"}</div>`;

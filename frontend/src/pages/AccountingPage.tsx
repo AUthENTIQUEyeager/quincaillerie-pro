@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { DebtsTab } from "@/components/accounting/DebtsTab";
 import { DailyJournalTab } from "@/components/accounting/DailyJournalTab";
+import { AdjustmentsTab } from "@/components/accounting/AdjustmentsTab";
 import { useQuery } from "@tanstack/react-query";
 import { Calculator, Download, Printer } from "lucide-react";
 import { api } from "@/lib/api";
@@ -41,7 +42,7 @@ export default function AccountingPage() {
   const currency = useAuthStore((s) => s.user?.company?.currency) || "XOF";
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
-  const [tab, setTab] = useState<"resume" | "journal" | "dettes">("journal");
+  const [tab, setTab] = useState<"resume" | "journal" | "dettes" | "rabais">("journal");
 
   const { data, isLoading } = useQuery({
     queryKey: ["accounting-summary", from, to],
@@ -93,7 +94,7 @@ export default function AccountingPage() {
       />
 
       <div className="mb-6 flex gap-1 rounded-lg border border-border bg-card p-1 print:hidden">
-        {([["journal", "Journal du jour"], ["dettes", "Dettes"], ["resume", "Résumé & bénéfices"]] as const).map(([k, label]) => (
+        {([["journal", "Journal du jour"], ["dettes", "Dettes"], ["rabais", "Rabais"], ["resume", "Résumé & bénéfices"]] as const).map(([k, label]) => (
           <button
             key={k}
             type="button"
@@ -107,6 +108,7 @@ export default function AccountingPage() {
 
       {tab === "journal" && <DailyJournalTab />}
       {tab === "dettes" && <DebtsTab />}
+      {tab === "rabais" && <AdjustmentsTab />}
 
       {tab === "resume" && (
       <>
