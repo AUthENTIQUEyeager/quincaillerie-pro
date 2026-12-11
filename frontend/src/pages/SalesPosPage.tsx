@@ -36,7 +36,9 @@ interface CartLine {
   // Dans ce cas unitPrice est le prix AU MÈTRE.
   length: string | null;
   unitPrice: number;
-  discount: number;
+  // Rabais sur la ligne : texte saisi, en montant ou en % du montant de la ligne
+  discText: string;
+  discPct: boolean;
   priceTier: PriceTier;
 }
 
@@ -69,9 +71,34 @@ function lengthOf(l: CartLine): number {
 function metersOf(l: CartLine): number {
   return round3(qtyOf(l) * lengthOf(l));
 }
-// Montant d'une ligne
+// Montant d'une ligne au prix choisi, avant rabais
+function lineGross(l: CartLine): number {
+  return (l.length !== null ? metersOf(l) : qtyOf(l)) * l.unitPrice;
+}
+// Valeur saisie du rabais (NaN si invalide, 0 si vide)
+function discInput(l: CartLine): number {
+  const t = l.discText.trim();
+  if (t === "") return 0;
+  const n = Number(t.replace(/\s/g, "").replace(",", "."));
+  return Number.isFinite(n) && n >= 0 ? n : NaN;
+}
+// Rabais en montant (0 si invalide), jamais plus que la ligne
+function lineDiscount(l: CartLine): number {
+  const v = discInput(l);
+  if (!Number.isFinite(v)) return 0;
+  const gross = lineGross(l);
+  const amount = l.discPct ? (gross * v) / 100 : v;
+  return Math.round(Math.min(amount, gross) * 100) / 100;
+}
+function discError(l: CartLine): string | null {
+  const v = discInput(l);
+  if (!Number.isFinite(v)) return "Rabais invalide";
+  if (l.discPct ? v > 100 : v > lineGross(l) + 0.001) return "Le rabais dépasse le montant de la ligne";
+  return null;
+}
+// Montant d'une ligne, rabais déduit
 function lineAmount(l: CartLine): number {
-  return (l.length !== null ? metersOf(l) : qtyOf(l)) * l.unitPrice - l.discount;
+  return lineGross(l) - lineDiscount(l);
 }
 // Quantité retirée du stock, en unité de base
 function baseQtyOf(l: CartLine): number {
@@ -174,7 +201,7 @@ export default function SalesPosPage() {
       if (product.soldByLength) {
         return [
           ...prev,
-          { key: Math.random().toString(36).slice(2), product, unit: null, qty: "1", length: "", unitPrice: product.sellingPrice, discount: 0, priceTier: "VENTE" },
+          { key: Math.random().toString(36).slice(2), product, unit: null, qty: "1", length: "", unitPrice: product.sellingPrice, discText: "", discPct: false, priceTier: "VENTE" },
         ];
       }
       // Même produit, même unité : on augmente la quantité de la ligne existante
@@ -184,7 +211,7 @@ export default function SalesPosPage() {
       }
       return [
         ...prev,
-        { key: Math.random().toString(36).slice(2), product, unit: null, qty: "1", length: null, unitPrice: product.sellingPrice, discount: 0, priceTier: "VENTE" },
+        { key: Math.random().toString(36).slice(2), product, unit: null, qty: "1", length: null, unitPrice: product.sellingPrice, discText: "", discPct: false, priceTier: "VENTE" },
       ];
     });
   }
@@ -228,6 +255,15 @@ export default function SalesPosPage() {
     setCart((prev) => prev.map((l) => (l.key === key ? { ...l, priceTier: tier, unitPrice: priceForTier(l.product, tier) } : l)));
   }
 
+  // Rabais d'une ligne (montant ou %)
+  function setDiscText(key: string, text: string) {
+    if (!/^\d*[.,]?\d*$/.test(text)) return;
+    setCart((prev) => prev.map((l) => (l.key === key ? { ...l, discText: text } : l)));
+  }
+  function setDiscPct(key: string, pct: boolean) {
+    setCart((prev) => prev.map((l) => (l.key === key ? { ...l, discPct: pct } : l)));
+  }
+
   function removeLine(key: string) {
     setCart((prev) => prev.filter((l) => l.key !== key));
   }
@@ -238,9 +274,11 @@ export default function SalesPosPage() {
     for (const l of cart) m.set(l.product.id, round3((m.get(l.product.id) ?? 0) + baseQtyOf(l)));
     return m;
   }, [cart]);
-  const cartHasInvalidQty = cart.some((l) => qtyError(l) !== null);
+  const cartHasInvalidQty = cart.some((l) => qtyError(l) !== null || discError(l) !== null);
 
-  const subtotal = cart.reduce((sum, l) => sum + lineAmount(l), 0);
+  const grossTotal = cart.reduce((sum, l) => sum + lineGross(l), 0);
+  const lineDiscountTotal = cart.reduce((sum, l) => sum + lineDiscount(l), 0);
+  const subtotal = grossTotal - lineDiscountTotal;
   // Total à facturer : par défaut le total au prix normal, mais la caissière peut le saisir directement
   // (plus haut sans limite, plus bas jusqu'au minimum = somme des prix revendeur).
   const [customTotal, setCustomTotal] = useState("");
@@ -263,12 +301,14 @@ export default function SalesPosPage() {
   const remaining = total - paidSum;
   const overpaid = paidSum > total + 0.0001;
 
-  // Dette : il reste quelque chose à payer -> client identifié (nom + téléphone) obligatoire.
+  // Dette (il reste quelque chose à payer) ou rabais accordé -> client identifié (nom + téléphone) obligatoire.
   const isDebt = saleType === "VENTE" && remaining > 0.0001;
+  const hasRebate = saleType === "VENTE" && (lineDiscountTotal > 0.005 || adjustment > 0.005);
+  const needsIdentity = isDebt || hasRebate;
   const selectedCustomer = customers?.find((c) => c.id === customerId);
   const existingNeedsPhone = !!selectedCustomer && !selectedCustomer.phone?.trim();
   const debtIdentityMissing =
-    isDebt && (customerId ? existingNeedsPhone && !debtPhone.trim() : !debtName.trim() || !debtPhone.trim());
+    needsIdentity && (customerId ? existingNeedsPhone && !debtPhone.trim() : !debtName.trim() || !debtPhone.trim());
   // « Paie une partie » : au moins un montant saisi, et moins que le total
   const partialInvalid = saleType === "VENTE" && payMode === "PARTIAL" && (paidSum <= 0 || remaining <= 0.0001);
   // « Paie tout » avec plusieurs modes : la somme doit couvrir le total
@@ -288,18 +328,18 @@ export default function SalesPosPage() {
 
   const createSale = useMutation({
     mutationFn: async (approval?: { email: string; password: string }) => {
-      if (cartHasInvalidQty) throw new Error("Une quantité est invalide (vérifiez les lignes en rouge).");
+      if (cartHasInvalidQty) throw new Error("Une quantité ou un rabais est invalide (vérifiez les lignes en rouge).");
       if (saleType === "VENTE") {
         if (hasInvalidAmount) throw new Error("Un montant de paiement est invalide.");
         if (overpaid) throw new Error("Le total des paiements dépasse le montant de la vente.");
         if (fullInvalid) throw new Error("Le client paie tout : le total des paiements doit couvrir le montant de la vente.");
         if (partialInvalid) throw new Error("Saisissez le montant versé (inférieur au total).");
-        if (debtIdentityMissing) throw new Error("Dette : le nom et le numéro de téléphone du client sont obligatoires.");
+        if (debtIdentityMissing) throw new Error(`${isDebt ? "Dette" : "Rabais"} : le nom et le numéro de téléphone du client sont obligatoires.`);
       }
 
-      // Identification du débiteur : client existant (téléphone complété si besoin) ou nouveau client
+      // Identification du client (dette ou rabais) : client existant (téléphone complété si besoin) ou nouveau client
       let debtorId = customerId || null;
-      if (isDebt) {
+      if (needsIdentity) {
         if (debtorId) {
           if (existingNeedsPhone) await api.put(`/customers/${debtorId}`, { phone: debtPhone.trim() });
         } else {
@@ -325,8 +365,8 @@ export default function SalesPosPage() {
         items: cart.map((l) =>
           l.length !== null
             ? // Tôle : quantité = feuilles, prix envoyé = prix d'UNE feuille (prix au mètre x longueur)
-              { productId: l.product.id, quantity: qtyOf(l), pieceLength: lengthOf(l), unitPrice: l.unitPrice * lengthOf(l), discount: l.discount }
-            : { productId: l.product.id, quantity: qtyOf(l), unit: l.unit, unitPrice: l.unitPrice, discount: l.discount }
+              { productId: l.product.id, quantity: qtyOf(l), pieceLength: lengthOf(l), unitPrice: l.unitPrice * lengthOf(l), discount: lineDiscount(l) }
+            : { productId: l.product.id, quantity: qtyOf(l), unit: l.unit, unitPrice: l.unitPrice, discount: lineDiscount(l) }
         ),
         discount: Math.round(adjustment * 100) / 100,
         paidAmount: lines.reduce((sum, l) => sum + l.amount, 0),
@@ -438,7 +478,7 @@ export default function SalesPosPage() {
                 </Button>
               </div>
 
-              <div className="max-h-[360px] space-y-2 overflow-y-auto scrollbar-thin">
+              <div className="max-h-[360px] space-y-2 overflow-y-auto overflow-x-hidden scrollbar-thin">
                 {cart.length === 0 ? (
                   <p className="py-8 text-center text-sm text-muted-foreground">Panier vide</p>
                 ) : (
@@ -459,7 +499,7 @@ export default function SalesPosPage() {
                             <Trash2 className="h-3 w-3 text-destructive" />
                           </Button>
                         </div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <Button variant="outline" size="icon" className="h-7 w-7 shrink-0" onClick={() => stepQty(l.key, -1)} aria-label="Moins">
                             <Minus className="h-3 w-3" />
                           </Button>
@@ -525,6 +565,38 @@ export default function SalesPosPage() {
                             <option value="PROMOTIONNEL">Prix promotionnel{l.product.promoPrice == null ? " (indispo → vente)" : ""}</option>
                           </Select>
                         )}
+                        <div className="flex items-center gap-1.5 text-xs">
+                          <span className="text-muted-foreground">Rabais</span>
+                          <Input
+                            type="text"
+                            inputMode="decimal"
+                            value={l.discText}
+                            onChange={(e) => setDiscText(l.key, e.target.value)}
+                            onFocus={(e) => e.target.select()}
+                            placeholder="0"
+                            aria-label="Rabais sur la ligne"
+                            className={"h-6 w-20 min-w-0 px-1 text-right text-xs tabular-nums " + (discError(l) ? "border-destructive" : "")}
+                          />
+                          <div className="flex overflow-hidden rounded border border-border">
+                            {([[false, currency === "XOF" || currency === "XAF" ? "FCFA" : currency], [true, "%"]] as const).map(([pct, label]) => (
+                              <button
+                                key={label}
+                                type="button"
+                                onClick={() => setDiscPct(l.key, pct)}
+                                className={"px-1.5 py-0.5 text-[11px] font-medium " + (l.discPct === pct ? "bg-primary text-primary-foreground" : "hover:bg-secondary")}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        {lineDiscount(l) > 0 && (
+                          <p className="text-xs text-muted-foreground tabular-nums">
+                            <span className="line-through">{formatCurrency(lineGross(l), currency)}</span>{" "}
+                            <span className="font-medium text-warning">−{formatCurrency(lineDiscount(l), currency)}</span>
+                          </p>
+                        )}
+                        {discError(l) && <p className="text-xs font-medium text-destructive">{discError(l)}</p>}
                       </div>
                     );
                   })
@@ -532,6 +604,12 @@ export default function SalesPosPage() {
               </div>
 
               <div className="mt-4 space-y-2 border-t border-border pt-3">
+                {lineDiscountTotal > 0.005 && (
+                  <div className="flex justify-between text-sm">
+                    <span className="text-muted-foreground">Rabais sur les produits</span>
+                    <span className="font-medium tabular-nums text-warning">−{formatCurrency(lineDiscountTotal, currency)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground">Sous-total</span>
                   <span className="font-medium tabular-nums">{formatCurrency(subtotal, currency)}</span>
@@ -540,7 +618,7 @@ export default function SalesPosPage() {
                   <div className="rounded-md bg-secondary/50 p-2 text-xs">
                     <div className="flex justify-between">
                       <span className="text-muted-foreground">Total au prix normal</span>
-                      <span className="font-medium tabular-nums">{formatCurrency(subtotal, currency)}</span>
+                      <span className="font-medium tabular-nums">{formatCurrency(grossTotal, currency)}</span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-muted-foreground">Minimum à ne pas descendre en dessous (somme des prix revendeur)</span>
@@ -654,10 +732,15 @@ export default function SalesPosPage() {
                         )}
                       </div>
 
-                      {isDebt && (
+                      {needsIdentity && (
                         <div className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-2">
                           <p className="text-xs font-medium text-warning">
-                            Dette de {formatCurrency(Math.max(remaining, 0), currency)} : le nom et le numéro du client sont obligatoires.
+                            {isDebt && hasRebate
+                              ? `Rabais accordé et dette de ${formatCurrency(Math.max(remaining, 0), currency)}`
+                              : isDebt
+                              ? `Dette de ${formatCurrency(Math.max(remaining, 0), currency)}`
+                              : `Rabais de ${formatCurrency(lineDiscountTotal + Math.max(adjustment, 0), currency)}`}{" "}
+                            : le nom et le numéro du client sont obligatoires.
                           </p>
                           {!customerId ? (
                             <>

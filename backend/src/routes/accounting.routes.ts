@@ -259,4 +259,93 @@ router.get(
   })
 );
 
+// Rabais et ajustements de prix : rabais par produit, remises sur le total, majorations
+// et ventes sous le prix minimum (avec le nom de qui les a autorisées).
+router.get(
+  "/adjustments",
+  requireRole("PROPRIETAIRE", "GERANT", "COMPTABLE"),
+  asyncHandler(async (req, res) => {
+    const companyId = companyFilter(req);
+    const { from, to } = req.query as Record<string, string>;
+    const where: any = {
+      status: "VALIDEE",
+      type: "VENTE",
+      OR: [{ discount: { not: 0 } }, { items: { some: { discount: { gt: 0 } } } }, { priceApprovedBy: { not: null } }],
+    };
+    if (companyId) where.companyId = companyId;
+    if (from || to) {
+      where.createdAt = {};
+      if (from) where.createdAt.gte = new Date(from);
+      if (to) where.createdAt.lte = new Date(to);
+    }
+    const sales = await prisma.sale.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      take: 500,
+      select: {
+        id: true,
+        number: true,
+        createdAt: true,
+        subtotal: true,
+        discount: true,
+        totalAmount: true,
+        priceApprovedBy: true,
+        customer: { select: { name: true, phone: true } },
+        user: { select: { name: true } },
+        items: {
+          select: {
+            quantity: true,
+            unit: true,
+            pieceLength: true,
+            unitPrice: true,
+            discount: true,
+            product: { select: { name: true, unit: true } },
+          },
+        },
+      },
+    });
+
+    let lineDiscounts = 0;
+    let totalDiscounts = 0;
+    let markups = 0;
+    const rows = sales.map((s) => {
+      const itemDiscount = s.items.reduce((sum, it) => sum + it.discount, 0);
+      lineDiscounts += itemDiscount;
+      if (s.discount > 0) totalDiscounts += s.discount;
+      else markups += -s.discount;
+      return {
+        id: s.id,
+        number: s.number,
+        createdAt: s.createdAt,
+        customer: s.customer,
+        seller: s.user?.name ?? null,
+        priceApprovedBy: s.priceApprovedBy,
+        normalTotal: s.subtotal + itemDiscount,
+        itemDiscount,
+        totalDiscount: s.discount,
+        totalAmount: s.totalAmount,
+        items: s.items
+          .filter((it) => it.discount > 0)
+          .map((it) => ({
+            name: it.product.name,
+            quantity: it.quantity,
+            unit: it.unit,
+            product: { unit: it.product.unit },
+            pieceLength: it.pieceLength,
+            unitPrice: it.unitPrice,
+            discount: it.discount,
+          })),
+      };
+    });
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    res.json({
+      lineDiscounts: round2(lineDiscounts),
+      totalDiscounts: round2(totalDiscounts),
+      markups: round2(markups),
+      belowMinimumCount: sales.filter((s) => s.priceApprovedBy).length,
+      rows,
+    });
+  })
+);
+
 export default router;

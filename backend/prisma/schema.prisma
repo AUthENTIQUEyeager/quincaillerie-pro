@@ -410,6 +410,8 @@ model Sale {
   deliveryNumber   Int?     // n° du bordereau de livraison (séquentiel par entreprise, null pour les anciennes ventes)
   pickupCodeHash   String?  @unique // SHA-256 du code secret du reçu magasinier (le code lui-même n'est jamais stocké)
   deliveryStatus   String   @default("SERVIE") // NON_APPLICABLE, EN_ATTENTE, PARTIELLE, SERVIE
+  // Vente sous le prix minimum : nom du gérant/propriétaire qui l'a autorisée (ou qui l'a faite lui-même)
+  priceApprovedBy  String?
   createdAt     DateTime @default(now())
 
   items        SaleItem[]

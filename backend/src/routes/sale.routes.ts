@@ -172,16 +172,32 @@ router.post(
       return { ...it, unit: wantsAlt ? product.altUnit! : null, unitFactor, pieceLength: null, baseQty: round3(it.quantity * unitFactor) };
     });
 
+    // Rabais par ligne : jamais plus que le montant de la ligne.
+    for (const it of items) {
+      if (it.discount > it.quantity * it.unitPrice + 0.01) {
+        throw new AppError(`Rabais trop élevé sur "${productById.get(it.productId)?.name ?? "un produit"}" : il dépasse le montant de la ligne.`, 400);
+      }
+    }
     const subtotal = items.reduce((sum, it) => sum + it.quantity * it.unitPrice - it.discount, 0);
     const totalAmount = Math.max(subtotal - data.discount, 0);
+    // Rabais accordé : sur une ligne ou par un total saisi plus bas que le prix normal.
+    const hasRebate = items.some((it) => it.discount > 0.005) || data.discount > 0.005;
 
     // Prix minimum : somme des prix revendeur (à défaut prix de vente) de toutes les lignes.
     // En dessous, seul un gérant/propriétaire peut valider (ou un caissier avec leur accord).
     const minimumTotal = items.reduce((sum, it) => sum + it.quantity * minUnitPrice(productById.get(it.productId), !!it.unit, it.unitFactor, it.pieceLength != null), 0);
     let approvedBy: string | null = null;
-    if (totalAmount < minimumTotal - 0.01 && !["PROPRIETAIRE", "GERANT", "SUPER_ADMIN"].includes(req.auth!.role)) {
-      const approver = await verifyPriceApproval(companyId, req.auth!.userId, data.approval);
-      approvedBy = approver.name;
+    // Qui a autorisé une vente sous le minimum (gardé sur la vente pour la comptabilité)
+    let priceApprovedBy: string | null = null;
+    if (totalAmount < minimumTotal - 0.01) {
+      if (!["PROPRIETAIRE", "GERANT", "SUPER_ADMIN"].includes(req.auth!.role)) {
+        const approver = await verifyPriceApproval(companyId, req.auth!.userId, data.approval);
+        approvedBy = approver.name;
+        priceApprovedBy = approver.name;
+      } else {
+        const me = await prisma.user.findUnique({ where: { id: req.auth!.userId }, select: { name: true } });
+        priceApprovedBy = me?.name ?? null;
+      }
     }
 
     // Tranches de paiement : nouveau format (payments[]) ou ancien format (un seul montant + un seul mode)
@@ -198,15 +214,17 @@ router.post(
       throw new AppError("Le total des paiements dépasse le montant de la vente.", 400);
     }
 
-    // Dette : si le client ne paie pas tout, un client identifié (nom + téléphone) est obligatoire.
-    if (isSale && totalAmount - paidAmount > 0.005) {
+    // Dette ou rabais : un client identifié (nom + téléphone) est obligatoire.
+    const isDebt = isSale && totalAmount - paidAmount > 0.005;
+    if (isDebt || (isSale && hasRebate)) {
+      const why = isDebt ? "Vente à crédit" : "Vente avec rabais";
       if (!data.customerId) {
-        throw new AppError("Vente à crédit : le nom et le numéro de téléphone du client sont obligatoires pour enregistrer la dette.", 400);
+        throw new AppError(`${why} : le nom et le numéro de téléphone du client sont obligatoires.`, 400);
       }
-      const debtor = await prisma.customer.findFirst({ where: { id: data.customerId, companyId } });
-      if (!debtor) throw new AppError("Client introuvable.", 404);
-      if (!debtor.name.trim() || !debtor.phone?.trim()) {
-        throw new AppError("Vente à crédit : le client doit avoir un nom et un numéro de téléphone.", 400);
+      const known = await prisma.customer.findFirst({ where: { id: data.customerId, companyId } });
+      if (!known) throw new AppError("Client introuvable.", 404);
+      if (!known.name.trim() || !known.phone?.trim()) {
+        throw new AppError(`${why} : le client doit avoir un nom et un numéro de téléphone.`, 400);
       }
     }
     const distinctMethods = [...new Set(paymentLines.map((p) => p.method))];
@@ -252,6 +270,7 @@ router.post(
           deliveryNumber,
           pickupCodeHash: pickupCode ? hashPickupCode(pickupCode) : null,
           deliveryStatus: isSale ? "EN_ATTENTE" : "NON_APPLICABLE",
+          priceApprovedBy,
           items: {
             create: items.map((it) => ({
               productId: it.productId,

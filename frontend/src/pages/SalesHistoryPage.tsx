@@ -272,6 +272,7 @@ export default function SalesHistoryPage() {
                         <p className="text-xs text-muted-foreground">
                           {itemQtyText(it)} x {formatCurrency(itemShownPrice(it).price, currency)}
                           {itemShownPrice(it).per ? ` /${itemShownPrice(it).per}` : ""}
+                          {it.discount > 0 && ` — rabais −${formatCurrency(it.discount, currency)}`}
                           {detail.deliveryNumber != null && detail.status === "VALIDEE" &&
                             ` — remis : ${formatQty(it.deliveredQty ?? 0)} / ${formatQty(it.quantity)}${isLengthLine(it) ? " feuilles" : ""}`}
                         </p>
@@ -288,7 +289,7 @@ export default function SalesHistoryPage() {
                   <span className="tabular-nums">{formatCurrency(detail.subtotal, currency)}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">{detail.discount < 0 ? "Majoration" : "Remise"}</span>
+                  <span className="text-muted-foreground">{detail.discount < 0 ? "Majoration" : "Rabais sur le total"}</span>
                   <span className="tabular-nums">{formatCurrency(Math.abs(detail.discount), currency)}</span>
                 </div>
                 <div className="flex justify-between font-semibold">
