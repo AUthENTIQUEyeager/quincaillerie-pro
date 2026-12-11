@@ -77,6 +77,15 @@ function lengthOf(l: CartLine): number {
 function metersOf(l: CartLine): number {
   return round3(qtyOf(l) * lengthOf(l));
 }
+// Prix de vente normal de l'unité vendue (prix au mètre pour une tôle)
+function normalUnitPrice(l: CartLine): number {
+  if (l.length !== null) return l.product.sellingPrice;
+  return l.unit ? altPrice(l.product) : l.product.sellingPrice;
+}
+// Montant d'une ligne au prix de vente normal
+function lineNormal(l: CartLine): number {
+  return (l.length !== null ? metersOf(l) : qtyOf(l)) * normalUnitPrice(l);
+}
 // Montant d'une ligne au prix choisi, avant rabais
 function lineGross(l: CartLine): number {
   return (l.length !== null ? metersOf(l) : qtyOf(l)) * l.unitPrice;
@@ -289,6 +298,8 @@ export default function SalesPosPage() {
   const cartHasInvalidQty = cart.some((l) => qtyError(l) !== null || discError(l) !== null);
 
   const grossTotal = cart.reduce((sum, l) => sum + lineGross(l), 0);
+  // Total au prix de vente normal : sert à calculer automatiquement le rabais accordé
+  const normalTotal = cart.reduce((sum, l) => sum + lineNormal(l), 0);
   const lineDiscountTotal = cart.reduce((sum, l) => sum + lineDiscount(l), 0);
   const subtotal = grossTotal - lineDiscountTotal;
   // Total à facturer : par défaut le total au prix normal, mais la caissière peut le saisir directement
@@ -616,10 +627,11 @@ export default function SalesPosPage() {
                             </Button>
                           )}
                         </div>
-                        {lineDiscount(l) > 0 && (
+                        {lineNormal(l) - lineAmount(l) > 0.005 && (
+                          // Rabais calculé automatiquement : prix normal comparé au prix facturé
                           <p className="text-xs text-muted-foreground tabular-nums">
-                            <span className="line-through">{formatCurrency(lineGross(l), currency)}</span>{" "}
-                            <span className="font-medium text-warning">−{formatCurrency(lineDiscount(l), currency)}</span>
+                            Prix normal <span className="line-through">{formatCurrency(lineNormal(l), currency)}</span> · rabais{" "}
+                            <span className="font-medium text-warning">−{formatCurrency(lineNormal(l) - lineAmount(l), currency)}</span>
                           </p>
                         )}
                         {discError(l) && <p className="text-xs font-medium text-destructive">{discError(l)}</p>}
@@ -630,10 +642,10 @@ export default function SalesPosPage() {
               </div>
 
               <div className="mt-4 space-y-2 border-t border-border pt-3">
-                {lineDiscountTotal > 0.005 && (
+                {normalTotal - subtotal > 0.005 && (
                   <div className="flex justify-between text-sm">
                     <span className="text-muted-foreground">Rabais sur les produits</span>
-                    <span className="font-medium tabular-nums text-warning">−{formatCurrency(lineDiscountTotal, currency)}</span>
+                    <span className="font-medium tabular-nums text-warning">−{formatCurrency(normalTotal - subtotal, currency)}</span>
                   </div>
                 )}
                 <div className="flex justify-between text-sm">
@@ -644,7 +656,7 @@ export default function SalesPosPage() {
                   <div className="rounded-md bg-secondary/50 p-2 text-xs">
                     <div className="flex justify-between">
                       <span className="text-muted-foreground">Total au prix normal</span>
-                      <span className="font-medium tabular-nums">{formatCurrency(grossTotal, currency)}</span>
+                      <span className="font-medium tabular-nums">{formatCurrency(normalTotal, currency)}</span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-muted-foreground">Minimum à ne pas descendre en dessous (somme des prix revendeur)</span>
@@ -667,6 +679,21 @@ export default function SalesPosPage() {
                   />
                 </div>
                 {customInvalid && <p className="text-xs font-medium text-destructive">Montant invalide.</p>}
+                {cart.length > 0 && !customInvalid && Math.abs(normalTotal - total) > 0.005 && (
+                  // Comparaison automatique avec le prix normal, dès que le prix facturé change
+                  <div className={"rounded-md p-2 text-sm font-medium " + (total < normalTotal ? "bg-warning/10 text-warning" : "bg-success/10 text-success")}>
+                    <div className="flex flex-wrap justify-between gap-x-2">
+                      <span>{total < normalTotal ? "Rabais accordé" : "Majoration"}</span>
+                      <span className="tabular-nums">
+                        {total < normalTotal ? "−" : "+"}
+                        {formatCurrency(Math.abs(normalTotal - total), currency)}
+                      </span>
+                    </div>
+                    <p className="text-xs font-normal opacity-80 tabular-nums">
+                      Prix normal {formatCurrency(normalTotal, currency)} → facturé {formatCurrency(total, currency)}
+                    </p>
+                  </div>
+                )}
               </div>
 
               <div className="mt-4 space-y-3">

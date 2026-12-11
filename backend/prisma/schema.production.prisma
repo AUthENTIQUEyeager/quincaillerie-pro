@@ -442,6 +442,8 @@ model SaleItem {
   pieceLength Float?
   unitPrice Float
   discount  Float   @default(0)
+  // Rabais de tarif : écart avec le prix de vente normal (tarif grossiste/revendeur, prix plus bas)
+  priceDiscount Float @default(0)
   total     Float
   deliveredQty Float @default(0) // quantité déjà remise au client (dans `unit`)
 }
