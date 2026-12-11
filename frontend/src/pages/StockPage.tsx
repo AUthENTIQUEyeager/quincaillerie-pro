@@ -112,7 +112,12 @@ export default function StockPage() {
           {isLoading ? null : !stocks?.length ? (
             <EmptyState icon={Warehouse} title="Aucun stock enregistré" />
           ) : (
-            Object.entries(groupedByStore).map(([storeName, rows]) => (
+            <>
+            <p className="mb-4 text-xs text-muted-foreground">
+              <strong>Disponible</strong> : ce qui peut encore être vendu (baisse dès la vente). <strong>Réservé</strong> : vendu, en attente du
+              magasinier. <strong>En magasin</strong> : ce qui est physiquement là (baisse quand le magasinier remet les produits).
+            </p>
+            {Object.entries(groupedByStore).map(([storeName, rows]) => (
               <div key={storeName} className="mb-6">
                 <h3 className="mb-2 text-sm font-semibold text-muted-foreground">{storeName}</h3>
                 <Table>
@@ -120,7 +125,8 @@ export default function StockPage() {
                     <TableRow>
                       <TableHead>Produit</TableHead>
                       <TableHead>Disponible</TableHead>
-                      <TableHead>Réservé</TableHead>
+                      <TableHead title="Vendu mais pas encore remis au client par le magasinier">Réservé</TableHead>
+                      <TableHead title="Disponible + réservé : ce qui est physiquement au magasin. Baisse quand le magasinier remet les produits.">En magasin</TableHead>
                       <TableHead>Endommagé</TableHead>
                       <TableHead>Statut</TableHead>
                     </TableRow>
@@ -136,6 +142,9 @@ export default function StockPage() {
                           {formatQty(s.quantity)} {s.product.unit}
                         </TableCell>
                         <TableCell className="tabular-nums text-muted-foreground">{formatQty(s.reserved)}</TableCell>
+                        <TableCell className="tabular-nums font-medium">
+                          {formatQty(s.quantity + s.reserved)} {s.product.unit}
+                        </TableCell>
                         <TableCell className="tabular-nums text-muted-foreground">{formatQty(s.damaged)}</TableCell>
                         <TableCell>
                           {s.quantity <= s.product.minStock ? <Badge variant="warning">Stock faible</Badge> : <Badge variant="success">OK</Badge>}
@@ -145,7 +154,8 @@ export default function StockPage() {
                   </TableBody>
                 </Table>
               </div>
-            ))
+            ))}
+            </>
           )}
         </TabsContent>
 
@@ -182,9 +192,16 @@ export default function StockPage() {
                     <TableCell>{m.product?.name}</TableCell>
                     <TableCell className="text-muted-foreground">{m.store?.name}</TableCell>
                     <TableCell>
-                      <Badge variant="outline">{m.type}</Badge>
+                      <Badge variant="outline">{m.type === "LIVRAISON" ? "REMISE" : m.type}</Badge>
                     </TableCell>
-                    <TableCell className={m.quantity < 0 ? "text-destructive" : "text-success"}>{m.quantity > 0 ? `+${formatQty(m.quantity)}` : formatQty(m.quantity)}</TableCell>
+                    {m.type === "LIVRAISON" ? (
+                      // Remise par le magasinier : sortie physique, déjà déduite du disponible à la vente.
+                      <TableCell className="text-muted-foreground" title="Sortie physique : déjà déduite du disponible au moment de la vente">
+                        {formatQty(Math.abs(m.quantity))} sorti{Math.abs(m.quantity) > 1 ? "s" : ""}
+                      </TableCell>
+                    ) : (
+                      <TableCell className={m.quantity < 0 ? "text-destructive" : "text-success"}>{m.quantity > 0 ? `+${formatQty(m.quantity)}` : formatQty(m.quantity)}</TableCell>
+                    )}
                     <TableCell className="text-muted-foreground">{m.reason || m.reference || "—"}</TableCell>
                   </TableRow>
                 ))}
