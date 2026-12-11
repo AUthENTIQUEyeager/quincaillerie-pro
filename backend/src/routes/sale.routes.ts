@@ -48,6 +48,8 @@ function minUnitPrice(product: any, isAlt: boolean, unitFactor: number, isLength
   // Une feuille de tôle de L m vaut L fois le prix au mètre.
   if (isLength) return (base ?? product.sellingPrice) * unitFactor;
   if (!isAlt) return base ?? product.sellingPrice;
+  // 2e unité : prix revendeur de la 2e unité s'il est saisi, sinon prix revendeur de base x équivalence
+  if (product.altResellerPrice != null) return product.altResellerPrice;
   if (base !== null) return base * unitFactor;
   return product.altSellingPrice ?? product.sellingPrice * unitFactor;
 }
@@ -180,8 +182,6 @@ router.post(
     }
     const subtotal = items.reduce((sum, it) => sum + it.quantity * it.unitPrice - it.discount, 0);
     const totalAmount = Math.max(subtotal - data.discount, 0);
-    // Rabais accordé : sur une ligne ou par un total saisi plus bas que le prix normal.
-    const hasRebate = items.some((it) => it.discount > 0.005) || data.discount > 0.005;
 
     // Prix minimum : somme des prix revendeur (à défaut prix de vente) de toutes les lignes.
     // En dessous, seul un gérant/propriétaire peut valider (ou un caissier avec leur accord).
@@ -214,10 +214,10 @@ router.post(
       throw new AppError("Le total des paiements dépasse le montant de la vente.", 400);
     }
 
-    // Dette ou rabais : un client identifié (nom + téléphone) est obligatoire.
+    // Dette : un client identifié (nom + téléphone) est obligatoire. (Un rabais ne l'exige pas.)
     const isDebt = isSale && totalAmount - paidAmount > 0.005;
-    if (isDebt || (isSale && hasRebate)) {
-      const why = isDebt ? "Vente à crédit" : "Vente avec rabais";
+    if (isDebt) {
+      const why = "Vente à crédit";
       if (!data.customerId) {
         throw new AppError(`${why} : le nom et le numéro de téléphone du client sont obligatoires.`, 400);
       }

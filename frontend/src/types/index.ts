@@ -95,6 +95,8 @@ export interface Product {
   altUnit?: string | null;
   altUnitFactor?: number | null;
   altSellingPrice?: number | null;
+  altWholesalePrice?: number | null;
+  altResellerPrice?: number | null;
   allowDecimal?: boolean;
   soldByLength?: boolean; // tôles : vendues en « N feuilles de L m », prix au mètre
   purchasePrice: number;

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Search, Plus, Minus, Trash2, ShoppingCart, User, UserPlus, Printer } from "lucide-react";
+import { Search, Plus, Minus, Trash2, ShoppingCart, User, UserPlus, Printer, X } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAuthStore } from "@/store/authStore";
 import { PageHeader } from "@/components/common/PageHeader";
@@ -39,12 +39,19 @@ interface CartLine {
   // Rabais sur la ligne : texte saisi, en montant ou en % du montant de la ligne
   discText: string;
   discPct: boolean;
+  discOpen: boolean; // le champ rabais n'apparaît qu'après un clic sur « Rabais »
   priceTier: PriceTier;
 }
 
 // Retourne le prix correspondant au tarif choisi ; si ce tarif n'est pas
 // renseigné sur la fiche produit, revient automatiquement au prix officiel.
-function priceForTier(product: Product, tier: PriceTier): number {
+function priceForTier(product: Product, tier: PriceTier, alt = false): number {
+  // 2e unité (tonne, paquet...) : ses propres tarifs, sinon son prix de vente
+  if (alt) {
+    if (tier === "GROSSISTE") return product.altWholesalePrice ?? altPrice(product);
+    if (tier === "REVENDEUR") return product.altResellerPrice ?? altPrice(product);
+    return altPrice(product);
+  }
   if (tier === "GROSSISTE") return product.wholesalePrice ?? product.sellingPrice;
   if (tier === "REVENDEUR") return product.resellerPrice ?? product.sellingPrice;
   if (tier === "PROMOTIONNEL") return product.promoPrice ?? product.sellingPrice;
@@ -111,7 +118,9 @@ function minLineTotal(l: CartLine): number {
   if (l.length !== null) return metersOf(l) * (p.resellerPrice ?? p.sellingPrice);
   const factor = p.altUnitFactor ?? 1;
   const unitMin = l.unit
-    ? p.resellerPrice != null
+    ? p.altResellerPrice != null
+      ? p.altResellerPrice
+      : p.resellerPrice != null
       ? p.resellerPrice * factor
       : altPrice(p)
     : p.resellerPrice ?? p.sellingPrice;
@@ -201,7 +210,7 @@ export default function SalesPosPage() {
       if (product.soldByLength) {
         return [
           ...prev,
-          { key: Math.random().toString(36).slice(2), product, unit: null, qty: "1", length: "", unitPrice: product.sellingPrice, discText: "", discPct: false, priceTier: "VENTE" },
+          { key: Math.random().toString(36).slice(2), product, unit: null, qty: "1", length: "", unitPrice: product.sellingPrice, discText: "", discPct: false, discOpen: false, priceTier: "VENTE" },
         ];
       }
       // Même produit, même unité : on augmente la quantité de la ligne existante
@@ -211,7 +220,7 @@ export default function SalesPosPage() {
       }
       return [
         ...prev,
-        { key: Math.random().toString(36).slice(2), product, unit: null, qty: "1", length: null, unitPrice: product.sellingPrice, discText: "", discPct: false, priceTier: "VENTE" },
+        { key: Math.random().toString(36).slice(2), product, unit: null, qty: "1", length: null, unitPrice: product.sellingPrice, discText: "", discPct: false, discOpen: false, priceTier: "VENTE" },
       ];
     });
   }
@@ -245,20 +254,24 @@ export default function SalesPosPage() {
         l.key !== key
           ? l
           : unit
-          ? { ...l, unit, priceTier: "VENTE", unitPrice: altPrice(l.product) }
+          ? { ...l, unit, priceTier: "VENTE", unitPrice: priceForTier(l.product, "VENTE", true) }
           : { ...l, unit: null, priceTier: "VENTE", unitPrice: priceForTier(l.product, "VENTE") }
       )
     );
   }
 
   function setLineTier(key: string, tier: PriceTier) {
-    setCart((prev) => prev.map((l) => (l.key === key ? { ...l, priceTier: tier, unitPrice: priceForTier(l.product, tier) } : l)));
+    setCart((prev) => prev.map((l) => (l.key === key ? { ...l, priceTier: tier, unitPrice: priceForTier(l.product, tier, l.unit !== null) } : l)));
   }
 
   // Rabais d'une ligne (montant ou %)
   function setDiscText(key: string, text: string) {
     if (!/^\d*[.,]?\d*$/.test(text)) return;
     setCart((prev) => prev.map((l) => (l.key === key ? { ...l, discText: text } : l)));
+  }
+  // Ouvre le champ rabais, ou le ferme en annulant le rabais
+  function toggleDisc(key: string, open: boolean) {
+    setCart((prev) => prev.map((l) => (l.key === key ? { ...l, discOpen: open, discText: open ? l.discText : "", discPct: open ? l.discPct : false } : l)));
   }
   function setDiscPct(key: string, pct: boolean) {
     setCart((prev) => prev.map((l) => (l.key === key ? { ...l, discPct: pct } : l)));
@@ -301,10 +314,9 @@ export default function SalesPosPage() {
   const remaining = total - paidSum;
   const overpaid = paidSum > total + 0.0001;
 
-  // Dette (il reste quelque chose à payer) ou rabais accordé -> client identifié (nom + téléphone) obligatoire.
+  // Dette (il reste quelque chose à payer) -> client identifié (nom + téléphone) obligatoire.
   const isDebt = saleType === "VENTE" && remaining > 0.0001;
-  const hasRebate = saleType === "VENTE" && (lineDiscountTotal > 0.005 || adjustment > 0.005);
-  const needsIdentity = isDebt || hasRebate;
+  const needsIdentity = isDebt;
   const selectedCustomer = customers?.find((c) => c.id === customerId);
   const existingNeedsPhone = !!selectedCustomer && !selectedCustomer.phone?.trim();
   const debtIdentityMissing =
@@ -334,10 +346,10 @@ export default function SalesPosPage() {
         if (overpaid) throw new Error("Le total des paiements dépasse le montant de la vente.");
         if (fullInvalid) throw new Error("Le client paie tout : le total des paiements doit couvrir le montant de la vente.");
         if (partialInvalid) throw new Error("Saisissez le montant versé (inférieur au total).");
-        if (debtIdentityMissing) throw new Error(`${isDebt ? "Dette" : "Rabais"} : le nom et le numéro de téléphone du client sont obligatoires.`);
+        if (debtIdentityMissing) throw new Error(`Dette : le nom et le numéro de téléphone du client sont obligatoires.`);
       }
 
-      // Identification du client (dette ou rabais) : client existant (téléphone complété si besoin) ou nouveau client
+      // Identification du client (dette) : client existant (téléphone complété si besoin) ou nouveau client
       let debtorId = customerId || null;
       if (needsIdentity) {
         if (debtorId) {
@@ -553,50 +565,71 @@ export default function SalesPosPage() {
                             Stock insuffisant : {formatQty(stockDemand.get(l.product.id) ?? 0)} {l.product.unit} demandés, {formatQty(l.product.totalStock ?? 0)} disponibles. La vente reste possible : le stock passera en négatif jusqu'à la prochaine entrée.
                           </p>
                         )}
-                        {l.unit === null && (
+                        <div className="flex items-center gap-1.5">
                           <Select
                             value={l.priceTier}
                             onChange={(e) => setLineTier(l.key, e.target.value as PriceTier)}
-                            className="h-6 px-1.5 text-[11px]"
+                            className="h-6 min-w-0 flex-1 px-1.5 text-[11px]"
                           >
-                            <option value="VENTE">Prix de vente</option>
-                            <option value="GROSSISTE">Prix grossiste{l.product.wholesalePrice == null ? " (indispo → vente)" : ""}</option>
-                            <option value="REVENDEUR">Prix revendeur{l.product.resellerPrice == null ? " (indispo → vente)" : ""}</option>
-                            <option value="PROMOTIONNEL">Prix promotionnel{l.product.promoPrice == null ? " (indispo → vente)" : ""}</option>
+                            {l.unit === null ? (
+                              <>
+                                <option value="VENTE">Prix de vente</option>
+                                <option value="GROSSISTE">Prix grossiste{l.product.wholesalePrice == null ? " (indispo → vente)" : ""}</option>
+                                <option value="REVENDEUR">Prix revendeur{l.product.resellerPrice == null ? " (indispo → vente)" : ""}</option>
+                                <option value="PROMOTIONNEL">Prix promotionnel{l.product.promoPrice == null ? " (indispo → vente)" : ""}</option>
+                              </>
+                            ) : (
+                              <>
+                                <option value="VENTE">Prix de vente</option>
+                                <option value="GROSSISTE">Prix grossiste{l.product.altWholesalePrice == null ? " (indispo → vente)" : ""}</option>
+                                <option value="REVENDEUR">Prix revendeur{l.product.altResellerPrice == null ? " (indispo → vente)" : ""}</option>
+                              </>
+                            )}
                           </Select>
-                        )}
-                        <div className="flex items-center gap-1.5 text-xs">
-                          <span className="text-muted-foreground">Rabais</span>
-                          <Input
-                            type="text"
-                            inputMode="decimal"
-                            value={l.discText}
-                            onChange={(e) => setDiscText(l.key, e.target.value)}
-                            onFocus={(e) => e.target.select()}
-                            placeholder="0"
-                            aria-label="Rabais sur la ligne"
-                            className={"h-6 w-20 min-w-0 px-1 text-right text-xs tabular-nums " + (discError(l) ? "border-destructive" : "")}
-                          />
-                          <div className="flex overflow-hidden rounded border border-border">
-                            {([[false, currency === "XOF" || currency === "XAF" ? "FCFA" : currency], [true, "%"]] as const).map(([pct, label]) => (
-                              <button
-                                key={label}
-                                type="button"
-                                onClick={() => setDiscPct(l.key, pct)}
-                                className={"px-1.5 py-0.5 text-[11px] font-medium " + (l.discPct === pct ? "bg-primary text-primary-foreground" : "hover:bg-secondary")}
-                              >
-                                {label}
-                              </button>
-                            ))}
-                          </div>
+                          {!l.discOpen && (
+                            <Button type="button" variant="outline" size="sm" className="ml-auto h-6 shrink-0 px-2 text-[11px]" onClick={() => toggleDisc(l.key, true)}>
+                              <Plus className="h-3 w-3" />
+                              Rabais
+                            </Button>
+                          )}
                         </div>
-                        {lineDiscount(l) > 0 && (
+                        {l.discOpen && (
+                          <div className="flex items-center gap-1.5 text-xs">
+                            <Input
+                              type="text"
+                              inputMode="decimal"
+                              value={l.discText}
+                              onChange={(e) => setDiscText(l.key, e.target.value)}
+                              onFocus={(e) => e.target.select()}
+                              autoFocus
+                              placeholder="Rabais"
+                              aria-label="Rabais sur la ligne"
+                              className={"h-6 w-20 min-w-0 flex-1 px-1 text-right text-xs tabular-nums " + (discError(l) ? "border-destructive" : "")}
+                            />
+                            <div className="flex shrink-0 overflow-hidden rounded border border-border">
+                              {([[false, currency === "XOF" || currency === "XAF" ? "FCFA" : currency], [true, "%"]] as const).map(([pct, label]) => (
+                                <button
+                                  key={label}
+                                  type="button"
+                                  onClick={() => setDiscPct(l.key, pct)}
+                                  className={"px-1.5 py-0.5 text-[11px] font-medium " + (l.discPct === pct ? "bg-primary text-primary-foreground" : "hover:bg-secondary")}
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                            </div>
+                            <Button type="button" variant="ghost" size="icon" className="ml-auto h-6 w-6 shrink-0" onClick={() => toggleDisc(l.key, false)} aria-label="Retirer le rabais" title="Retirer le rabais">
+                              <X className="h-3 w-3" />
+                            </Button>
+                          </div>
+                        )}
+                        {l.discOpen && lineDiscount(l) > 0 && (
                           <p className="text-xs text-muted-foreground tabular-nums">
                             <span className="line-through">{formatCurrency(lineGross(l), currency)}</span>{" "}
                             <span className="font-medium text-warning">−{formatCurrency(lineDiscount(l), currency)}</span>
                           </p>
                         )}
-                        {discError(l) && <p className="text-xs font-medium text-destructive">{discError(l)}</p>}
+                        {l.discOpen && discError(l) && <p className="text-xs font-medium text-destructive">{discError(l)}</p>}
                       </div>
                     );
                   })
@@ -735,12 +768,7 @@ export default function SalesPosPage() {
                       {needsIdentity && (
                         <div className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-2">
                           <p className="text-xs font-medium text-warning">
-                            {isDebt && hasRebate
-                              ? `Rabais accordé et dette de ${formatCurrency(Math.max(remaining, 0), currency)}`
-                              : isDebt
-                              ? `Dette de ${formatCurrency(Math.max(remaining, 0), currency)}`
-                              : `Rabais de ${formatCurrency(lineDiscountTotal + Math.max(adjustment, 0), currency)}`}{" "}
-                            : le nom et le numéro du client sont obligatoires.
+                            Dette de {formatCurrency(Math.max(remaining, 0), currency)} : le nom et le numéro du client sont obligatoires.
                           </p>
                           {!customerId ? (
                             <>

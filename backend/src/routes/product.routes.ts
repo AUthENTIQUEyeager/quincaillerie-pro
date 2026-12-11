@@ -26,6 +26,8 @@ const productSchema = z.object({
   altUnit: z.string().trim().min(1).optional().nullable(),
   altUnitFactor: z.number().positive().optional().nullable(),
   altSellingPrice: z.number().min(0).optional().nullable(),
+  altWholesalePrice: z.number().min(0).optional().nullable(),
+  altResellerPrice: z.number().min(0).optional().nullable(),
   allowDecimal: z.boolean().default(false),
   soldByLength: z.boolean().default(false),
   purchasePrice: z.number().min(0).default(0),
@@ -49,7 +51,8 @@ function checkAltUnit(d: { unit?: string; altUnit?: string | null; altUnitFactor
   }
 }
 function cleanAltUnit<T extends { altUnit?: string | null; altUnitFactor?: number | null; altSellingPrice?: number | null }>(d: T): T {
-  if (d.altUnit === null || d.altUnit === "") return { ...d, altUnit: null, altUnitFactor: null, altSellingPrice: null };
+  if (d.altUnit === null || d.altUnit === "")
+    return { ...d, altUnit: null, altUnitFactor: null, altSellingPrice: null, altWholesalePrice: null, altResellerPrice: null };
   return d;
 }
 
