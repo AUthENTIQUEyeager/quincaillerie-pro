@@ -30,6 +30,8 @@ const emptyForm = {
   altUnit: "",
   altUnitFactor: "",
   altSellingPrice: "",
+  altWholesalePrice: "",
+  altResellerPrice: "",
   allowDecimal: false,
   soldByLength: false,
   description: "",
@@ -91,6 +93,8 @@ export default function ProductsPage() {
         altUnit: form.altUnit.trim() || null,
         altUnitFactor: form.altUnit.trim() && form.altUnitFactor ? Number(String(form.altUnitFactor).replace(",", ".")) : null,
         altSellingPrice: form.altUnit.trim() && form.altSellingPrice !== "" ? Number(String(form.altSellingPrice).replace(",", ".")) : null,
+        altWholesalePrice: form.altUnit.trim() && form.altWholesalePrice !== "" ? Number(String(form.altWholesalePrice).replace(",", ".")) : null,
+        altResellerPrice: form.altUnit.trim() && form.altResellerPrice !== "" ? Number(String(form.altResellerPrice).replace(",", ".")) : null,
         allowDecimal: form.allowDecimal || form.soldByLength,
         soldByLength: form.soldByLength,
       };
@@ -139,6 +143,8 @@ export default function ProductsPage() {
       altUnit: p.altUnit || "",
       altUnitFactor: p.altUnitFactor?.toString() || "",
       altSellingPrice: p.altSellingPrice?.toString() || "",
+      altWholesalePrice: p.altWholesalePrice?.toString() || "",
+      altResellerPrice: p.altResellerPrice?.toString() || "",
       allowDecimal: !!p.allowDecimal,
       soldByLength: !!p.soldByLength,
       description: p.description || "",
@@ -296,9 +302,20 @@ export default function ProductsPage() {
                       <Label>1 {form.altUnit || "2e unité"} = combien de « {form.unit || "unité"} » ?</Label>
                       <Input type="number" min={0} step="any" disabled={!form.altUnit.trim()} value={form.altUnitFactor} onChange={(e) => setForm({ ...form, altUnitFactor: e.target.value })} placeholder="ex. 20" />
                     </div>
+                  </div>
+                  <p className="mb-1.5 mt-3 text-xs font-medium text-muted-foreground">Prix d'1 {form.altUnit || "2e unité"}</p>
+                  <div className="grid grid-cols-3 gap-3">
                     <div>
-                      <Label>Prix de vente d'1 {form.altUnit || "2e unité"}</Label>
+                      <Label>Prix de vente</Label>
                       <Input type="number" min={0} step="any" disabled={!form.altUnit.trim()} value={form.altSellingPrice} onChange={(e) => setForm({ ...form, altSellingPrice: e.target.value })} placeholder="auto si vide" />
+                    </div>
+                    <div>
+                      <Label>Prix grossiste</Label>
+                      <Input type="number" min={0} step="any" disabled={!form.altUnit.trim()} value={form.altWholesalePrice} onChange={(e) => setForm({ ...form, altWholesalePrice: e.target.value })} placeholder="facultatif" />
+                    </div>
+                    <div>
+                      <Label>Prix revendeur</Label>
+                      <Input type="number" min={0} step="any" disabled={!form.altUnit.trim()} value={form.altResellerPrice} onChange={(e) => setForm({ ...form, altResellerPrice: e.target.value })} placeholder="facultatif" />
                     </div>
                   </div>
                   <p className="mt-2 text-xs text-muted-foreground">

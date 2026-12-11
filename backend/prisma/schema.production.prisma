@@ -205,6 +205,8 @@ model Product {
   altUnit         String?
   altUnitFactor   Float?   // 1 altUnit = altUnitFactor x unit (ex. 1 tonne = 20 sacs)
   altSellingPrice Float?   // prix de vente d'1 altUnit
+  altWholesalePrice Float? // prix grossiste d'1 altUnit
+  altResellerPrice  Float? // prix revendeur d'1 altUnit (sert aussi de prix minimum pour la 2e unité)
   allowDecimal    Boolean  @default(false) // autorise 2,5 m / 1,5 kg...
   // Tôles coupées à la demande : vendues en « N feuilles de L m ». Unité de base = mètre, prix = prix au mètre.
   soldByLength    Boolean  @default(false)
