@@ -73,6 +73,7 @@ export interface Customer {
   address?: string | null;
   discount: number;
   balance: number;
+  credit?: number; // avoir : argent déposé d'avance
 }
 
 export interface Product {

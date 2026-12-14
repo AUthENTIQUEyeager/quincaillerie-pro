@@ -16,6 +16,7 @@ interface Daily {
   totals: {
     salesCount: number; revenue: number; cancelledCount: number; quotesCount: number;
     collectedOnSales: number; newCustomerDebt: number; debtCollected: number; totalCollected: number;
+    depositsIn?: number; depositsRefunded?: number; paidByAvoir?: number;
     purchases: number; supplierPaid: number; expenses: number; cashBalance: number; result: number;
   };
   collectedByMethod: { method: string; total: number }[];
@@ -66,7 +67,7 @@ export function DailyJournalTab() {
     csv(`journal-${day}.csv`, [
       [`Journal du ${day}`],
       ["Ventes (nombre)", t.salesCount], ["Chiffre d'affaires", t.revenue], ["Encaissé sur les ventes", t.collectedOnSales],
-      ["Nouvelles dettes clients", t.newCustomerDebt], ["Dettes clients encaissées", t.debtCollected], ["Total encaissé", t.totalCollected],
+      ["Nouvelles dettes clients", t.newCustomerDebt], ["Dettes clients encaissées", t.debtCollected], ["Avoirs déposés", t.depositsIn ?? 0], ["Avoirs remboursés", t.depositsRefunded ?? 0], ["Total encaissé (cash remis)", t.totalCollected],
       ["Achats", t.purchases], ["Payé aux fournisseurs", t.supplierPaid], ["Dépenses", t.expenses], ["Espèces en caisse (solde du jour)", t.cashBalance],
       [],
       ["Ventes"], ["Heure", "N°", "Type", "Statut", "Client", "Caissier", "Total", "Payé", "Reste", "Articles"],
@@ -111,7 +112,7 @@ export function DailyJournalTab() {
         <>
           <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
             <StatCard label={`Ventes (${data.totals.salesCount})`} value={money(data.totals.revenue)} icon={TrendingUp} tone="success" />
-            <StatCard label="Total encaissé" value={money(data.totals.totalCollected)} icon={Wallet} tone="success" />
+            <StatCard label="Cash remis (total encaissé)" value={money(data.totals.totalCollected)} icon={Wallet} tone="success" />
             <StatCard label="Nouvelles dettes clients" value={money(data.totals.newCustomerDebt)} icon={HandCoins} tone="warning" />
             <StatCard label="Espèces en caisse (solde)" value={money(data.totals.cashBalance)} icon={Wallet} />
           </div>
@@ -125,6 +126,9 @@ export function DailyJournalTab() {
                 ["Chiffre d'affaires (ventes validées)", data.totals.revenue],
                 ["Encaissé au moment des ventes", data.totals.collectedOnSales],
                 ["Dettes clients encaissées ce jour", data.totals.debtCollected],
+                ["Avoirs déposés par les clients", data.totals.depositsIn ?? 0],
+                ["Avoirs remboursés aux clients", data.totals.depositsRefunded ?? 0],
+                ["Ventes payées avec un avoir (déjà encaissé)", data.totals.paidByAvoir ?? 0],
                 ["Nouvelles dettes clients (reste à payer)", data.totals.newCustomerDebt],
                 ["Achats du jour", data.totals.purchases],
                 ["Payé aux fournisseurs", data.totals.supplierPaid],
@@ -137,7 +141,7 @@ export function DailyJournalTab() {
                 </div>
               ))}
               <p className="col-span-full pt-2 text-xs text-muted-foreground">
-                {data.totals.cancelledCount} vente(s) annulée(s) · {data.totals.quotesCount} devis · solde espèces = espèces encaissées − dépenses − paiements fournisseurs en espèces.
+                {data.totals.cancelledCount} vente(s) annulée(s) · {data.totals.quotesCount} devis · solde espèces = espèces encaissées − dépenses − paiements fournisseurs en espèces − avoirs rendus en espèces.
               </p>
             </CardContent>
           </Card>

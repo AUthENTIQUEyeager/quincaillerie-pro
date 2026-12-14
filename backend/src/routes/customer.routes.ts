@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
-import { requireAuth, requireCompany } from "../middleware/auth";
+import { requireAuth, requireCompany, requireRole } from "../middleware/auth";
 import { asyncHandler, AppError } from "../middleware/errorHandler";
 
 const router = Router();
@@ -70,6 +70,9 @@ router.delete(
     if (Math.abs(existing.balance) > 0.005) {
       throw new AppError("Suppression impossible : ce client a un solde non réglé. Encaissez ou régularisez sa dette d'abord.", 409);
     }
+    if (existing.credit > 0.005) {
+      throw new AppError("Suppression impossible : ce client a un avoir. Utilisez-le ou remboursez-le d'abord.", 409);
+    }
     await prisma.customer.delete({ where: { id: req.params.id } });
     res.status(204).send();
   })
@@ -125,6 +128,78 @@ router.post(
       return p;
     });
     res.status(201).json(payment);
+  })
+);
+
+// ---------------------------------------------------------------------------------------------
+// AVOIRS : argent déposé d'avance par un client, dépensé plus tard en achetant des articles.
+// ---------------------------------------------------------------------------------------------
+const depositSchema = z.object({
+  amount: z.number().positive().max(1e12),
+  method: z.enum(["ESPECES", "MOBILE_MONEY", "VIREMENT", "CARTE"]).default("ESPECES"),
+  note: z.string().trim().max(300).optional().nullable(),
+});
+
+async function userName(userId: string) {
+  return (await prisma.user.findUnique({ where: { id: userId }, select: { name: true } }))?.name ?? null;
+}
+
+// Dépôt : l'avoir du client augmente
+router.post(
+  "/:id/deposits",
+  asyncHandler(async (req, res) => {
+    const customer = await prisma.customer.findFirst({ where: { id: req.params.id, ...scope(req) } });
+    if (!customer) throw new AppError("Client introuvable.", 404);
+    const data = depositSchema.parse(req.body);
+    const by = await userName(req.auth!.userId);
+    const [deposit, updated] = await prisma.$transaction([
+      prisma.customerDeposit.create({
+        data: { companyId: customer.companyId, customerId: customer.id, type: "DEPOT", amount: data.amount, method: data.method, note: data.note || null, userName: by },
+      }),
+      prisma.customer.update({ where: { id: customer.id }, data: { credit: { increment: data.amount } } }),
+    ]);
+    res.status(201).json({ deposit, credit: updated.credit, customer: { id: updated.id, name: updated.name, phone: updated.phone } });
+  })
+);
+
+// Remboursement : l'argent de l'avoir est rendu au client (gérant / propriétaire seulement)
+router.post(
+  "/:id/refunds",
+  requireRole("PROPRIETAIRE", "GERANT"),
+  asyncHandler(async (req, res) => {
+    const customer = await prisma.customer.findFirst({ where: { id: req.params.id, ...scope(req) } });
+    if (!customer) throw new AppError("Client introuvable.", 404);
+    const data = depositSchema.parse(req.body);
+    const by = await userName(req.auth!.userId);
+    const deposit = await prisma.$transaction(async (tx) => {
+      // Retrait atomique : jamais plus que l'avoir disponible, même avec deux clics simultanés
+      const ok = await tx.customer.updateMany({ where: { id: customer.id, credit: { gte: data.amount - 0.005 } }, data: { credit: { decrement: data.amount } } });
+      if (ok.count !== 1) throw new AppError("Le montant dépasse l'avoir du client.", 400);
+      return tx.customerDeposit.create({
+        data: { companyId: customer.companyId, customerId: customer.id, type: "REMBOURSEMENT", amount: data.amount, method: data.method, note: data.note || null, userName: by },
+      });
+    });
+    res.status(201).json(deposit);
+  })
+);
+
+// Historique de l'avoir d'un client
+router.get(
+  "/:id/deposits",
+  asyncHandler(async (req, res) => {
+    const customer = await prisma.customer.findFirst({ where: { id: req.params.id, ...scope(req) } });
+    if (!customer) throw new AppError("Client introuvable.", 404);
+    const moves = await prisma.customerDeposit.findMany({ where: { customerId: customer.id }, orderBy: { createdAt: "desc" }, take: 200 });
+    const saleIds = [...new Set(moves.map((m) => m.saleId).filter(Boolean))] as string[];
+    const sales = saleIds.length ? await prisma.sale.findMany({ where: { id: { in: saleIds } }, select: { id: true, number: true, deliveryNumber: true } }) : [];
+    const byId = new Map(sales.map((s) => [s.id, s]));
+    res.json({
+      id: customer.id,
+      name: customer.name,
+      phone: customer.phone,
+      credit: customer.credit,
+      moves: moves.map((m) => ({ ...m, sale: m.saleId ? byId.get(m.saleId) ?? null : null })),
+    });
   })
 );
 

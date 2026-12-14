@@ -100,7 +100,8 @@ const saleSchema = z.object({
   payments: z
     .array(
       z.object({
-        method: z.enum(["ESPECES", "MOBILE_MONEY", "CARTE", "VIREMENT"]),
+        // AVOIR : payé avec l'argent déposé d'avance par le client
+        method: z.enum(["ESPECES", "MOBILE_MONEY", "CARTE", "VIREMENT", "AVOIR"]),
         amount: z.number().positive(),
       })
     )
@@ -231,6 +232,14 @@ router.post(
         throw new AppError(`${why} : le client doit avoir un nom et un numéro de téléphone.`, 400);
       }
     }
+    // Paiement avec l'avoir : client obligatoire, et jamais plus que son avoir (revérifié dans la transaction)
+    const avoirAmount = Math.round(paymentLines.filter((p) => p.method === "AVOIR").reduce((s, p) => s + p.amount, 0) * 100) / 100;
+    if (avoirAmount > 0) {
+      if (!data.customerId) throw new AppError("Paiement par avoir : choisissez le client.", 400);
+      const owner = await prisma.customer.findFirst({ where: { id: data.customerId, companyId } });
+      if (!owner) throw new AppError("Client introuvable.", 404);
+      if (owner.credit < avoirAmount - 0.005) throw new AppError("Le paiement par avoir dépasse l'avoir du client.", 400);
+    }
     const distinctMethods = [...new Set(paymentLines.map((p) => p.method))];
     const paymentMethod = distinctMethods.length > 1 ? "MIXTE" : distinctMethods[0] ?? data.paymentMethod;
 
@@ -327,6 +336,18 @@ router.post(
           });
         }
 
+        if (avoirAmount > 0 && data.customerId) {
+          const ok = await tx.customer.updateMany({
+            where: { id: data.customerId, credit: { gte: avoirAmount - 0.005 } },
+            data: { credit: { decrement: avoirAmount } },
+          });
+          if (ok.count !== 1) throw new AppError("Le paiement par avoir dépasse l'avoir du client.", 400);
+          const me = await tx.user.findUnique({ where: { id: req.auth!.userId }, select: { name: true } });
+          await tx.customerDeposit.create({
+            data: { companyId, customerId: data.customerId, type: "UTILISATION", amount: avoirAmount, saleId: created.id, userName: me?.name ?? null },
+          });
+        }
+
         if (data.customerId && paidAmount < totalAmount) {
           await tx.customer.update({ where: { id: data.customerId }, data: { balance: { increment: totalAmount - paidAmount } } });
         }
@@ -371,7 +392,7 @@ router.post(
 router.post(
   "/:id/cancel",
   asyncHandler(async (req, res) => {
-    const sale = await prisma.sale.findFirst({ where: { id: req.params.id, ...scope(req) }, include: { items: true } });
+    const sale = await prisma.sale.findFirst({ where: { id: req.params.id, ...scope(req) }, include: { items: true, salePayments: true } });
     if (!sale) throw new AppError("Vente introuvable.", 404);
     // Un devis n'a jamais touché au stock : l'« annuler » ferait remonter le stock à tort.
     if (sale.type !== "VENTE") throw new AppError("Seules les ventes peuvent être annulées.", 400);
@@ -409,6 +430,14 @@ router.post(
       }
       if (sale.customerId) {
         await tx.customer.update({ where: { id: sale.customerId }, data: { balance: { decrement: Math.max(sale.totalAmount - sale.paidAmount, 0) } } });
+        // La part payée avec l'avoir revient sur l'avoir du client
+        const avoir = sale.salePayments.filter((p) => p.method === "AVOIR").reduce((s, p) => s + p.amount, 0);
+        if (avoir > 0.005) {
+          await tx.customer.update({ where: { id: sale.customerId }, data: { credit: { increment: avoir } } });
+          await tx.customerDeposit.create({
+            data: { companyId: sale.companyId, customerId: sale.customerId, type: "ANNULATION", amount: avoir, saleId: sale.id, note: `Vente ${sale.number} annulée` },
+          });
+        }
       }
     });
 

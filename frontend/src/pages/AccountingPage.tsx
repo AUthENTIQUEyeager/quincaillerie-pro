@@ -2,6 +2,7 @@ import { useState } from "react";
 import { DebtsTab } from "@/components/accounting/DebtsTab";
 import { DailyJournalTab } from "@/components/accounting/DailyJournalTab";
 import { AdjustmentsTab } from "@/components/accounting/AdjustmentsTab";
+import { AvoirsTab, ClosingsTab } from "@/components/accounting/AvoirsTab";
 import { useQuery } from "@tanstack/react-query";
 import { Calculator, Download, Printer } from "lucide-react";
 import { api } from "@/lib/api";
@@ -42,7 +43,7 @@ export default function AccountingPage() {
   const currency = useAuthStore((s) => s.user?.company?.currency) || "XOF";
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
-  const [tab, setTab] = useState<"resume" | "journal" | "dettes" | "rabais">("journal");
+  const [tab, setTab] = useState<"resume" | "journal" | "dettes" | "avoirs" | "arrets" | "rabais">("journal");
 
   const { data, isLoading } = useQuery({
     queryKey: ["accounting-summary", from, to],
@@ -93,13 +94,13 @@ export default function AccountingPage() {
         }
       />
 
-      <div className="mb-6 flex gap-1 rounded-lg border border-border bg-card p-1 print:hidden">
-        {([["journal", "Journal du jour"], ["dettes", "Dettes"], ["rabais", "Rabais"], ["resume", "Résumé & bénéfices"]] as const).map(([k, label]) => (
+      <div className="mb-6 flex gap-1 overflow-x-auto rounded-lg border border-border bg-card p-1 scrollbar-thin print:hidden">
+        {([["journal", "Journal du jour"], ["dettes", "Dettes"], ["avoirs", "Avoirs"], ["arrets", "Arrêts de caisse"], ["rabais", "Rabais"], ["resume", "Résumé & bénéfices"]] as const).map(([k, label]) => (
           <button
             key={k}
             type="button"
             onClick={() => setTab(k)}
-            className={"flex-1 rounded-md px-3 py-2 text-sm font-medium transition-colors " + (tab === k ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary")}
+            className={"flex-1 whitespace-nowrap rounded-md px-3 py-2 text-sm font-medium transition-colors " + (tab === k ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary")}
           >
             {label}
           </button>
@@ -108,6 +109,8 @@ export default function AccountingPage() {
 
       {tab === "journal" && <DailyJournalTab />}
       {tab === "dettes" && <DebtsTab />}
+      {tab === "avoirs" && <AvoirsTab />}
+      {tab === "arrets" && <ClosingsTab />}
       {tab === "rabais" && <AdjustmentsTab />}
 
       {tab === "resume" && (
