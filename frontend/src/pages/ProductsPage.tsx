@@ -1,7 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus, Search, Pencil, Trash2, Package, ImageOff } from "lucide-react";
 import { api } from "@/lib/api";
+import { searchProducts } from "@/lib/productSearch";
 import { useAuthStore } from "@/store/authStore";
 import { PageHeader } from "@/components/common/PageHeader";
 import { Button } from "@/components/ui/button";
@@ -68,9 +70,7 @@ export default function ProductsPage() {
 
   const filtered = useMemo(() => {
     if (!products) return [];
-    const q = search.trim().toLowerCase();
-    if (!q) return products;
-    return products.filter((p) => p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q) || p.barcode?.toLowerCase().includes(q));
+    return searchProducts(products, search);
   }, [products, search]);
 
   const saveMutation = useMutation({
@@ -162,6 +162,21 @@ export default function ProductsPage() {
     setDialogOpen(true);
   }
 
+
+  // Ouverture directe depuis la caisse (onglet Catalogue) : ?edit=<id> ou ?new=1
+  const [searchParams, setSearchParams] = useSearchParams();
+  useEffect(() => {
+    const editId = searchParams.get("edit");
+    if (searchParams.get("new")) {
+      openCreate();
+      setSearchParams({}, { replace: true });
+    } else if (editId && products) {
+      const p = products.find((x) => x.id === editId);
+      if (p) openEdit(p);
+      setSearchParams({}, { replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, products]);
   return (
     <div>
       <PageHeader

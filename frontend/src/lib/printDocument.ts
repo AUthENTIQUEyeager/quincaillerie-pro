@@ -8,6 +8,15 @@ function qtyCell(it: SaleItem): string {
   }
   return `${esc(formatQty(it.quantity))}${itemUnit(it) ? ` <span class="muted">${esc(itemUnit(it))}</span>` : ""}`;
 }
+// Rabais d'une ligne : rabais de tarif (prix plus bas que le prix de vente) + rabais saisi
+function itemRebate(it: SaleItem): number {
+  return (it.priceDiscount ?? 0) + (it.discount ?? 0);
+}
+// Rabais de toute la vente par rapport au prix de vente normal (tarif, lignes et total)
+function saleRebate(sale: Sale): { normal: number; rebate: number } {
+  const normal = sale.items.reduce((sum, it) => sum + it.quantity * it.unitPrice + (it.priceDiscount ?? 0), 0);
+  return { normal, rebate: Math.round((normal - sale.totalAmount) * 100) / 100 };
+}
 // Cellule « Prix unitaire » : prix au mètre pour les tôles
 function priceCell(it: SaleItem, money: (n: number) => string): string {
   const { price, per } = itemShownPrice(it);
@@ -111,7 +120,7 @@ export function buildProformaHtml(sale: Sale, company: Company): string {
         <td>${esc(it.product?.name ?? it.productId)}</td>
         <td class="r">${qtyCell(it)}</td>
         <td class="r">${priceCell(it, money)}</td>
-        <td class="r">${it.discount > 0 ? money(it.discount) : "—"}</td>
+        <td class="r">${itemRebate(it) > 0.005 ? money(itemRebate(it)) : "—"}</td>
         <td class="r b">${money(it.total)}</td>
       </tr>`
     )
@@ -167,6 +176,7 @@ export function buildProformaHtml(sale: Sale, company: Company): string {
   <div class="totals">
     <div><span>Sous-total</span><span>${money(sale.subtotal)}</span></div>
     ${sale.discount > 0 ? `<div><span>Rabais sur le total</span><span>- ${money(sale.discount)}</span></div>` : sale.discount < 0 ? `<div><span>Majoration</span><span>+ ${money(-sale.discount)}</span></div>` : ""}
+    ${saleRebate(sale).rebate > 0.005 ? `<div><span>Prix normal</span><span>${money(saleRebate(sale).normal)}</span></div><div><span>Rabais accordé</span><span>- ${money(saleRebate(sale).rebate)}</span></div>` : ""}
     <div class="grand"><span>TOTAL</span><span>${money(sale.totalAmount)}</span></div>
   </div>
   ${sale.type === "DEVIS" ? `<p class="note">Ce devis proforma ne constitue pas une facture. Les prix peuvent évoluer ; le stock n'est pas réservé tant que la vente n'est pas validée.</p>` : ""}
@@ -192,7 +202,7 @@ export function buildReceiptHtml(sale: Sale, company: Company): string {
           isLengthLine(it)
             ? `${esc(sheetsText(it.quantity, it.pieceLength!))} = ${esc(formatQty(it.quantity * it.pieceLength!))} m x ${money(itemShownPrice(it).price)}/m`
             : `${esc(formatQty(it.quantity))}${itemUnit(it) ? ` ${esc(itemUnit(it))}` : ""} x ${money(it.unitPrice)}`
-        }${it.discount > 0 ? ` (rabais - ${money(it.discount)})` : ""}</span><span class="b">${money(it.total)}</span></div>
+        }${itemRebate(it) > 0.005 ? ` (rabais - ${money(itemRebate(it))})` : ""}</span><span class="b">${money(it.total)}</span></div>
       </div>`
     )
     .join("");
@@ -237,6 +247,7 @@ export function buildReceiptHtml(sale: Sale, company: Company): string {
   ${items}
   <div class="sep"></div>
   ${sale.discount > 0 ? `<div class="row"><span>Rabais sur le total</span><span>- ${money(sale.discount)}</span></div>` : sale.discount < 0 ? `<div class="row"><span>Majoration</span><span>+ ${money(-sale.discount)}</span></div>` : ""}
+  ${saleRebate(sale).rebate > 0.005 ? `<div class="row"><span>Prix normal</span><span>${money(saleRebate(sale).normal)}</span></div><div class="row b"><span>Rabais accordé</span><span>- ${money(saleRebate(sale).rebate)}</span></div>` : ""}
   <div class="row total"><span>TOTAL</span><span>${money(sale.totalAmount)}</span></div>
   ${
     sale.type === "VENTE"
@@ -326,7 +337,7 @@ function deliveryNoteParts(sale: Sale, company: Company, paper: PaperSize): Part
   const rows = sale.items.map(
     (it) => `
       <tr>
-        <td>${esc(it.product?.name ?? it.productId)}${it.discount > 0 ? `<div style="font-size:10px">Rabais : - ${money(it.discount)}</div>` : ""}</td>
+        <td>${esc(it.product?.name ?? it.productId)}${itemRebate(it) > 0.005 ? `<div style="font-size:10px">Rabais : - ${money(itemRebate(it))}</div>` : ""}</td>
         <td class="r">${qtyCell(it)}</td>
         <td class="r">${priceCell(it, money)}</td>
         <td class="r b">${money(it.total)}</td>
@@ -405,6 +416,8 @@ function deliveryNoteParts(sale: Sale, company: Company, paper: PaperSize): Part
     <tbody>${rows.join("")}</tbody>
   </table>
   ${sale.discount > 0.005 ? `<div class="bl-pay">Rabais sur le total : - ${money(sale.discount)}</div>` : sale.discount < -0.005 ? `<div class="bl-pay">Majoration : + ${money(-sale.discount)}</div>` : ""}
+  ${saleRebate(sale).rebate > 0.005 ? `<div class="bl-pay">Prix normal : ${money(saleRebate(sale).normal)} — <b>Rabais accordé : - ${money(saleRebate(sale).rebate)}</b></div>` : ""}
+  ${sale.note ? `<div class="bl-pay">Observation : ${esc(sale.note)}</div>` : ""}
   <div class="bl-total"><div class="label">TOTAL</div><div class="value">${money(sale.totalAmount)}</div></div>
   ${remaining > 0.0001 ? `<div class="bl-pay">Payé : ${money(sale.paidAmount)} — <b>Reste à payer : ${money(remaining)}</b></div>` : ""}
   <div class="bl-footer">${company.receiptFooter ? multiline(company.receiptFooter) : "Merci de votre confiance"}</div>`;

@@ -75,6 +75,40 @@ router.delete(
   })
 );
 
+// Crédit d'un client : solde dû et ventes non soldées, de la plus ancienne à la plus récente.
+// Les règlements sont imputés aux ventes les plus anciennes : le solde restant correspond aux plus récentes.
+router.get(
+  "/:id/credit",
+  asyncHandler(async (req, res) => {
+    const customer = await prisma.customer.findFirst({ where: { id: req.params.id, ...scope(req) } });
+    if (!customer) throw new AppError("Client introuvable.", 404);
+    const sales = await prisma.sale.findMany({
+      where: { customerId: customer.id, type: "VENTE", status: "VALIDEE" },
+      orderBy: { createdAt: "desc" },
+      select: {
+        id: true,
+        number: true,
+        deliveryNumber: true,
+        createdAt: true,
+        totalAmount: true,
+        paidAmount: true,
+        items: { select: { quantity: true, unit: true, pieceLength: true, unitPrice: true, total: true, product: { select: { name: true, unit: true } } } },
+      },
+    });
+    let left = Math.max(customer.balance, 0);
+    const open: any[] = [];
+    for (const s of sales) {
+      if (left <= 0.005) break;
+      const owedAtSale = s.totalAmount - s.paidAmount;
+      if (owedAtSale <= 0.005) continue;
+      const remaining = Math.min(owedAtSale, left);
+      left -= remaining;
+      open.push({ ...s, remaining: Math.round(remaining * 100) / 100 });
+    }
+    res.json({ id: customer.id, name: customer.name, phone: customer.phone, balance: customer.balance, sales: open.reverse() });
+  })
+);
+
 const paymentSchema = z.object({ amount: z.number().positive(), method: z.string().default("ESPECES"), saleId: z.string().optional() });
 router.post(
   "/:id/payments",
@@ -82,6 +116,9 @@ router.post(
     const customer = await prisma.customer.findFirst({ where: { id: req.params.id, ...scope(req) } });
     if (!customer) throw new AppError("Client introuvable.", 404);
     const data = paymentSchema.parse(req.body);
+    if (data.amount > customer.balance + 0.01) {
+      throw new AppError("Le montant dépasse ce que le client doit.", 400);
+    }
     const payment = await prisma.$transaction(async (tx) => {
       const p = await tx.customerPayment.create({ data: { customerId: customer.id, ...data } });
       await tx.customer.update({ where: { id: customer.id }, data: { balance: { decrement: data.amount } } });

@@ -11,6 +11,7 @@ import {
   FileDown,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { searchProducts } from "@/lib/productSearch";
 import { PageHeader } from "@/components/common/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -148,14 +149,7 @@ export default function PricesPage() {
   const working = (p: PriceProduct): Prices => draft[p.id] ?? p;
 
   const groups = useMemo(() => {
-    const q = search.trim().toLowerCase();
-
-    const list = (products || []).filter(
-      (p) =>
-        !q ||
-        p.name.toLowerCase().includes(q) ||
-        p.sku.toLowerCase().includes(q)
-    );
+    const list = searchProducts(products || [], search);
 
     const map = new Map<
       string,

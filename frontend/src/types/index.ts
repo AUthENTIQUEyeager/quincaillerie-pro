@@ -125,6 +125,7 @@ export interface SaleItem {
   pieceLength?: number | null; // tôles : longueur d'une feuille (m) ; quantity = nb de feuilles
   unitPrice: number;
   discount: number;
+  priceDiscount?: number; // rabais de tarif (écart avec le prix de vente normal)
   total: number;
   deliveredQty?: number; // quantité déjà remise au client par le magasinier
 }
@@ -150,6 +151,7 @@ export interface Sale {
   totalAmount: number;
   paidAmount: number;
   paymentMethod: string;
+  note?: string | null; // observation saisie à la caisse
   deliveryNumber?: number | null; // n° du bordereau de livraison (null = ancienne vente)
   deliveryStatus?: DeliveryStatus;
   // Code secret du reçu magasinier : renvoyé UNE SEULE FOIS, à la création de la vente.
