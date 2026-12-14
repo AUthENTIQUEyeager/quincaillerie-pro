@@ -418,6 +418,7 @@ model Sale {
   deliveryStatus   String   @default("SERVIE") // NON_APPLICABLE, EN_ATTENTE, PARTIELLE, SERVIE
   // Vente sous le prix minimum : nom du gérant/propriétaire qui l'a autorisée (ou qui l'a faite lui-même)
   priceApprovedBy  String?
+  note             String?  // observation saisie à la caisse
   createdAt     DateTime @default(now())
 
   items        SaleItem[]

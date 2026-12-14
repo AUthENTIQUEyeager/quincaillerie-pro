@@ -92,6 +92,8 @@ const saleSchema = z.object({
   items: z.array(saleItemSchema).min(1),
   // Ajustement du total : positif = remise, négatif = majoration (total saisi au-dessus du prix normal)
   discount: z.number().finite().default(0),
+  // Observation libre saisie à la caisse (imprimée sur le bordereau)
+  note: z.string().trim().max(500).optional().nullable(),
   paidAmount: z.number().min(0).default(0),
   paymentMethod: z.enum(["ESPECES", "MOBILE_MONEY", "CARTE", "VIREMENT", "MIXTE"]).default("ESPECES"),
   // Paiement en plusieurs tranches (ex. espèces + mobile money). Prioritaire sur paidAmount/paymentMethod.
@@ -273,6 +275,7 @@ router.post(
           pickupCodeHash: pickupCode ? hashPickupCode(pickupCode) : null,
           deliveryStatus: isSale ? "EN_ATTENTE" : "NON_APPLICABLE",
           priceApprovedBy,
+          note: data.note || null,
           items: {
             create: items.map((it) => ({
               productId: it.productId,

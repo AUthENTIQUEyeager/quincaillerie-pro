@@ -1,31 +1,38 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Search, Plus, Minus, Trash2, ShoppingCart, User, UserPlus, Printer, X } from "lucide-react";
+import { Search, ShoppingCart, UserPlus, Printer, X, BookOpen, HandCoins } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAuthStore } from "@/store/authStore";
 import { PageHeader } from "@/components/common/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select } from "@/components/ui/input";
 import { Card, CardContent } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/common/EmptyState";
 import { formatCurrency, formatDeliveryNumber, formatQty, itemQtyText, paymentLabel } from "@/lib/utils";
 import { PaperSizeSelect } from "@/components/common/PaperSizeSelect";
 import { printDeliveryNote, printPickupSlip, printSaleBundle, printSaleDocument } from "@/lib/printDocument";
+import { PosCreditsTab } from "@/components/pos/PosCreditsTab";
+import { PosCatalogTab } from "@/components/pos/PosCatalogTab";
 import toast from "react-hot-toast";
 import type { Product, Store, Customer, Sale, Company } from "@/types";
 
-// Les 3 tarifs disponibles à la vente, définis sur la fiche produit.
-type PriceTier = "VENTE" | "GROSSISTE" | "REVENDEUR" | "PROMOTIONNEL";
+// Les tarifs disponibles à la vente, définis sur la fiche produit.
+export type PriceTier = "VENTE" | "GROSSISTE" | "REVENDEUR" | "PROMOTIONNEL";
+export const TIER_LABELS: Record<PriceTier, string> = {
+  VENTE: "Prix de vente",
+  GROSSISTE: "Prix grossiste",
+  REVENDEUR: "Prix revendeur",
+  PROMOTIONNEL: "Prix promotionnel",
+};
 
-interface PaymentLine {
-  key: string;
-  method: string;
-  amount: string;
-}
-
-const PAYMENT_METHODS = ["ESPECES", "MOBILE_MONEY", "VIREMENT", "CARTE"] as const;
+// Onglets de la caisse et à quoi ils servent
+type PosTab = "vente" | "credits" | "catalogue";
+const TABS: { key: PosTab; label: string; icon: typeof ShoppingCart; help: string }[] = [
+  { key: "vente", label: "Vente", icon: ShoppingCart, help: "Encaisser un client : articles, rabais, paiement en espèces ou mobile money, crédit." },
+  { key: "credits", label: "Crédits", icon: HandCoins, help: "Encaisser les dettes des clients et suivre qui doit combien." },
+  { key: "catalogue", label: "Catalogue", icon: BookOpen, help: "Consulter les prix de chaque article et l'ajouter à la vente en un clic." },
+];
 
 interface CartLine {
   key: string;
@@ -33,19 +40,17 @@ interface CartLine {
   unit: string | null; // null = unité de base du produit, sinon la 2e unité (tonne, paquet...)
   qty: string; // texte saisi (permet de taper 2,5) ; nombre de feuilles pour une tôle
   // Tôles vendues à la longueur : longueur d'une feuille en m (texte saisi). null = ligne normale.
-  // Dans ce cas unitPrice est le prix AU MÈTRE.
+  // Dans ce cas le prix unitaire est le prix AU MÈTRE.
   length: string | null;
-  unitPrice: number;
-  // Rabais sur la ligne : texte saisi, en montant ou en % du montant de la ligne
-  discText: string;
-  discPct: boolean;
-  priceTier: PriceTier;
+  price: string; // prix unitaire saisi (modifiable à la main)
 }
 
-// Retourne le prix correspondant au tarif choisi ; si ce tarif n'est pas
-// renseigné sur la fiche produit, revient automatiquement au prix officiel.
-function priceForTier(product: Product, tier: PriceTier, alt = false): number {
-  // 2e unité (tonne, paquet...) : ses propres tarifs, sinon son prix de vente
+// Prix d'une unité alternative : prix saisi sur la fiche produit, sinon prix de base x équivalence.
+function altPrice(product: Product): number {
+  return product.altSellingPrice ?? product.sellingPrice * (product.altUnitFactor ?? 1);
+}
+// Prix du tarif choisi ; si ce tarif n'est pas renseigné sur la fiche produit, prix de vente normal.
+export function priceForTier(product: Product, tier: PriceTier, alt = false): number {
   if (alt) {
     if (tier === "GROSSISTE") return product.altWholesalePrice ?? altPrice(product);
     if (tier === "REVENDEUR") return product.altResellerPrice ?? altPrice(product);
@@ -56,64 +61,46 @@ function priceForTier(product: Product, tier: PriceTier, alt = false): number {
   if (tier === "PROMOTIONNEL") return product.promoPrice ?? product.sellingPrice;
   return product.sellingPrice;
 }
-
-// Prix d'une unité alternative : prix saisi sur la fiche produit, sinon prix de base x équivalence.
-function altPrice(product: Product): number {
-  return product.altSellingPrice ?? product.sellingPrice * (product.altUnitFactor ?? 1);
-}
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
-// Quantité saisie (0 si invalide)
-function qtyOf(l: CartLine): number {
-  const n = Number(l.qty.replace(",", "."));
-  return Number.isFinite(n) && n > 0 ? n : 0;
+const round2 = (n: number) => Math.round(n * 100) / 100;
+// Nombre saisi (accepte la virgule et les espaces) ; NaN si invalide, null si vide
+function parseNum(text: string): number | null {
+  const t = text.replace(/\s/g, "").replace(",", ".");
+  if (t === "") return null;
+  const n = Number(t);
+  return Number.isFinite(n) && n >= 0 ? n : NaN;
 }
-// Longueur d'une feuille saisie (0 si invalide)
+function qtyOf(l: CartLine): number {
+  const n = parseNum(l.qty);
+  return n !== null && Number.isFinite(n) && n > 0 ? n : 0;
+}
 function lengthOf(l: CartLine): number {
   if (l.length === null) return 0;
-  const n = Number(l.length.replace(",", "."));
-  return Number.isFinite(n) && n > 0 ? n : 0;
+  const n = parseNum(l.length);
+  return n !== null && Number.isFinite(n) && n > 0 ? n : 0;
+}
+function priceOf(l: CartLine): number {
+  const n = parseNum(l.price);
+  return n !== null && Number.isFinite(n) ? n : 0;
 }
 // Mètres vendus sur une ligne de tôle (feuilles x longueur)
 function metersOf(l: CartLine): number {
   return round3(qtyOf(l) * lengthOf(l));
+}
+// Quantité facturée (mètres pour une tôle)
+function billedQty(l: CartLine): number {
+  return l.length !== null ? metersOf(l) : qtyOf(l);
+}
+function lineAmount(l: CartLine): number {
+  return billedQty(l) * priceOf(l);
 }
 // Prix de vente normal de l'unité vendue (prix au mètre pour une tôle)
 function normalUnitPrice(l: CartLine): number {
   if (l.length !== null) return l.product.sellingPrice;
   return l.unit ? altPrice(l.product) : l.product.sellingPrice;
 }
-// Montant d'une ligne au prix de vente normal
 function lineNormal(l: CartLine): number {
-  return (l.length !== null ? metersOf(l) : qtyOf(l)) * normalUnitPrice(l);
-}
-// Montant d'une ligne au prix choisi, avant rabais
-function lineGross(l: CartLine): number {
-  return (l.length !== null ? metersOf(l) : qtyOf(l)) * l.unitPrice;
-}
-// Valeur saisie du rabais (NaN si invalide, 0 si vide)
-function discInput(l: CartLine): number {
-  const t = l.discText.trim();
-  if (t === "") return 0;
-  const n = Number(t.replace(/\s/g, "").replace(",", "."));
-  return Number.isFinite(n) && n >= 0 ? n : NaN;
-}
-// Rabais en montant (0 si invalide), jamais plus que la ligne
-function lineDiscount(l: CartLine): number {
-  const v = discInput(l);
-  if (!Number.isFinite(v)) return 0;
-  const gross = lineGross(l);
-  const amount = l.discPct ? (gross * v) / 100 : v;
-  return Math.round(Math.min(amount, gross) * 100) / 100;
-}
-function discError(l: CartLine): string | null {
-  const v = discInput(l);
-  if (!Number.isFinite(v)) return "Rabais invalide";
-  if (l.discPct ? v > 100 : v > lineGross(l) + 0.001) return "Le rabais dépasse le montant de la ligne";
-  return null;
-}
-// Montant d'une ligne, rabais déduit
-function lineAmount(l: CartLine): number {
-  return lineGross(l) - lineDiscount(l);
+  return billedQty(l) * normalUnitPrice(l);
 }
 // Quantité retirée du stock, en unité de base
 function baseQtyOf(l: CartLine): number {
@@ -134,9 +121,11 @@ function minLineTotal(l: CartLine): number {
     : p.resellerPrice ?? p.sellingPrice;
   return qtyOf(l) * unitMin;
 }
-function qtyError(l: CartLine): string | null {
+function lineError(l: CartLine): string | null {
   const q = qtyOf(l);
   if (q <= 0) return "Quantité invalide";
+  const pr = parseNum(l.price);
+  if (pr === null || !Number.isFinite(pr)) return "Prix invalide";
   if (l.length !== null) {
     if (!Number.isInteger(q)) return "Nombre de feuilles entier uniquement";
     if (lengthOf(l) <= 0) return "Saisissez la longueur d'une feuille";
@@ -146,10 +135,13 @@ function qtyError(l: CartLine): string | null {
   if (!l.product.allowDecimal && !Number.isInteger(q)) return "Quantité entière uniquement";
   return null;
 }
+const newKey = () => Math.random().toString(36).slice(2);
+const numText = (n: number) => String(round2(n));
 
 export default function SalesPosPage() {
   const currency = useAuthStore((s) => s.user?.company?.currency) || "XOF";
   const queryClient = useQueryClient();
+  const [tab, setTab] = useState<PosTab>("vente");
 
   const { data: products } = useQuery({ queryKey: ["products"], queryFn: async () => (await api.get<Product[]>("/products")).data });
   const { data: stores } = useQuery({ queryKey: ["stores"], queryFn: async () => (await api.get<Store[]>("/stores")).data });
@@ -157,16 +149,21 @@ export default function SalesPosPage() {
   const { data: company } = useQuery({ queryKey: ["settings"], queryFn: async () => (await api.get<Company>("/settings")).data });
 
   const [search, setSearch] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
   const [storeId, setStoreId] = useState("");
   const [customerId, setCustomerId] = useState("");
+  const [priceLevel, setPriceLevel] = useState<PriceTier>("VENTE");
   const [cart, setCart] = useState<CartLine[]>([]);
-  // Paiement en plusieurs tranches : une ligne par mode (espèces, mobile money, virement...)
-  const newPaymentLine = (): PaymentLine => ({ key: Math.random().toString(36).slice(2), method: "ESPECES", amount: "" });
-  const [payments, setPayments] = useState<PaymentLine[]>(() => [newPaymentLine()]);
   const [saleType, setSaleType] = useState<"VENTE" | "DEVIS">("VENTE");
-  // Mode de règlement : tout payé, paiement partiel ou rien payé (dettes).
-  const [payMode, setPayMode] = useState<"FULL" | "PARTIAL" | "NONE">("FULL");
-  // Identité du débiteur quand aucun client n'est sélectionné (créé à la validation)
+  // Paiement : rabais / montant accepté (liés), espèces, mobile money, billets remis, observation
+  const [rabaisText, setRabaisText] = useState("");
+  const [acceptedText, setAcceptedText] = useState("");
+  const [cashText, setCashText] = useState("");
+  const [momoText, setMomoText] = useState("");
+  const [tenderedText, setTenderedText] = useState("");
+  const [note, setNote] = useState("");
+  // Identité du client à crédit quand aucun client n'est sélectionné (créé à la validation)
   const [debtName, setDebtName] = useState("");
   const [debtPhone, setDebtPhone] = useState("");
   const [receiptSale, setReceiptSale] = useState<Sale | null>(null);
@@ -201,90 +198,52 @@ export default function SalesPosPage() {
 
   const effectiveStoreId = storeId || stores?.[0]?.id || "";
 
-  const filteredProducts = useMemo(() => {
-    if (!products) return [];
+  // Recherche dans le tarif : nom, SKU ou code-barres
+  const matches = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const base = q
-      ? products.filter((p) => p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q) || p.barcode?.toLowerCase().includes(q))
-      : products;
-    // Produits avec le plus de stock disponible en premier.
-    const sorted = [...base].sort((a, b) => (b.totalStock ?? 0) - (a.totalStock ?? 0));
-    return sorted.slice(0, 30);
+    if (!products || !q) return [];
+    return products
+      .filter((p) => p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q) || p.barcode?.toLowerCase().includes(q))
+      .slice(0, 8);
   }, [products, search]);
 
   function addToCart(product: Product) {
     setCart((prev) => {
       // Tôle : chaque ajout crée une nouvelle ligne (une longueur par ligne : 7 x 10 m, 8 x 4,5 m...)
       if (product.soldByLength) {
-        return [
-          ...prev,
-          { key: Math.random().toString(36).slice(2), product, unit: null, qty: "1", length: "", unitPrice: product.sellingPrice, discText: "", discPct: false, priceTier: "VENTE" },
-        ];
+        return [...prev, { key: newKey(), product, unit: null, qty: "1", length: "", price: numText(priceForTier(product, priceLevel)) }];
       }
       // Même produit, même unité : on augmente la quantité de la ligne existante
       const existing = prev.find((l) => l.product.id === product.id && l.unit === null && l.length === null);
-      if (existing) {
-        return prev.map((l) => (l.key === existing.key ? { ...l, qty: String(round3(qtyOf(l) + 1)) } : l));
-      }
-      return [
-        ...prev,
-        { key: Math.random().toString(36).slice(2), product, unit: null, qty: "1", length: null, unitPrice: product.sellingPrice, discText: "", discPct: false, priceTier: "VENTE" },
-      ];
+      if (existing) return prev.map((l) => (l.key === existing.key ? { ...l, qty: String(round3(qtyOf(l) + 1)) } : l));
+      return [...prev, { key: newKey(), product, unit: null, qty: "1", length: null, price: numText(priceForTier(product, priceLevel)) }];
     });
   }
-
-  // Boutons + / - : ajoutent ou retirent 1 (jamais en dessous de 1 pour ne pas tomber à 0)
-  function stepQty(key: string, delta: number) {
-    setCart((prev) =>
-      prev.map((l) => {
-        if (l.key !== key) return l;
-        const next = round3(qtyOf(l) + delta);
-        return next >= 1 || (delta > 0 && next > 0) ? { ...l, qty: String(next) } : l;
-      })
-    );
+  function pickProduct(product: Product) {
+    addToCart(product);
+    setSearch("");
+    setSearchOpen(false);
+    searchRef.current?.focus();
+  }
+  // Depuis l'onglet Catalogue : ajoute l'article puis revient à la vente
+  function addFromCatalog(product: Product) {
+    addToCart(product);
+    setTab("vente");
+    toast.success(`${product.name} ajouté à la vente`);
   }
 
-  // Saisie directe de la quantité (accepte la virgule)
-  function setQtyText(key: string, text: string) {
-    if (!/^\d*[.,]?\d*$/.test(text)) return;
-    setCart((prev) => prev.map((l) => (l.key === key ? { ...l, qty: text } : l)));
+  function patchLine(key: string, patch: Partial<CartLine>) {
+    setCart((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)));
   }
-
-  // Longueur d'une feuille de tôle (accepte la virgule)
-  function setLengthText(key: string, text: string) {
-    if (!/^\d*[.,]?\d*$/.test(text)) return;
-    setCart((prev) => prev.map((l) => (l.key === key ? { ...l, length: text } : l)));
-  }
-
+  const decimalOk = (text: string) => /^[\d\s]*[.,]?\d*$/.test(text);
   function setLineUnit(key: string, unit: string | null) {
-    setCart((prev) =>
-      prev.map((l) =>
-        l.key !== key
-          ? l
-          : unit
-          ? { ...l, unit, priceTier: "VENTE", unitPrice: priceForTier(l.product, "VENTE", true) }
-          : { ...l, unit: null, priceTier: "VENTE", unitPrice: priceForTier(l.product, "VENTE") }
-      )
-    );
+    setCart((prev) => prev.map((l) => (l.key === key ? { ...l, unit, price: numText(priceForTier(l.product, priceLevel, unit !== null)) } : l)));
   }
-
-  function setLineTier(key: string, tier: PriceTier) {
-    setCart((prev) => prev.map((l) => (l.key === key ? { ...l, priceTier: tier, unitPrice: priceForTier(l.product, tier, l.unit !== null) } : l)));
+  // Niveau de prix : s'applique à toutes les lignes et aux articles ajoutés ensuite
+  function applyPriceLevel(tier: PriceTier) {
+    setPriceLevel(tier);
+    setCart((prev) => prev.map((l) => ({ ...l, price: numText(priceForTier(l.product, tier, l.unit !== null)) })));
   }
-
-  // Rabais d'une ligne (montant ou %)
-  function setDiscText(key: string, text: string) {
-    if (!/^\d*[.,]?\d*$/.test(text)) return;
-    setCart((prev) => prev.map((l) => (l.key === key ? { ...l, discText: text } : l)));
-  }
-  // Efface le rabais d'une ligne
-  function clearDisc(key: string) {
-    setCart((prev) => prev.map((l) => (l.key === key ? { ...l, discText: "", discPct: false } : l)));
-  }
-  function setDiscPct(key: string, pct: boolean) {
-    setCart((prev) => prev.map((l) => (l.key === key ? { ...l, discPct: pct } : l)));
-  }
-
   function removeLine(key: string) {
     setCart((prev) => prev.filter((l) => l.key !== key));
   }
@@ -295,73 +254,97 @@ export default function SalesPosPage() {
     for (const l of cart) m.set(l.product.id, round3((m.get(l.product.id) ?? 0) + baseQtyOf(l)));
     return m;
   }, [cart]);
-  const cartHasInvalidQty = cart.some((l) => qtyError(l) !== null || discError(l) !== null);
+  const cartHasInvalidLine = cart.some((l) => lineError(l) !== null);
 
-  const grossTotal = cart.reduce((sum, l) => sum + lineGross(l), 0);
+  const subtotal = round2(cart.reduce((sum, l) => sum + lineAmount(l), 0));
   // Total au prix de vente normal : sert à calculer automatiquement le rabais accordé
-  const normalTotal = cart.reduce((sum, l) => sum + lineNormal(l), 0);
-  const lineDiscountTotal = cart.reduce((sum, l) => sum + lineDiscount(l), 0);
-  const subtotal = grossTotal - lineDiscountTotal;
-  // Total à facturer : par défaut le total au prix normal, mais la caissière peut le saisir directement
-  // (plus haut sans limite, plus bas jusqu'au minimum = somme des prix revendeur).
-  const [customTotal, setCustomTotal] = useState("");
-  useEffect(() => setCustomTotal(""), [cart]);
-  const customParsed = customTotal.trim() === "" ? null : Number(customTotal.replace(/\s/g, "").replace(",", "."));
-  const customInvalid = customParsed !== null && (!Number.isFinite(customParsed) || customParsed < 0);
-  const total = customParsed !== null && !customInvalid ? customParsed : subtotal;
-  const adjustment = subtotal - total; // > 0 : remise ; < 0 : majoration
+  const normalTotal = round2(cart.reduce((sum, l) => sum + lineNormal(l), 0));
+
+  // Rabais et montant accepté sont liés : saisir l'un calcule l'autre.
+  useEffect(() => {
+    setRabaisText("");
+    setAcceptedText("");
+  }, [cart]);
+  const acceptedParsed = parseNum(acceptedText);
+  const acceptedInvalid = acceptedParsed !== null && !Number.isFinite(acceptedParsed);
+  const rabaisInvalid = (() => {
+    const r = parseNum(rabaisText);
+    return r !== null && (!Number.isFinite(r) || r > subtotal + 0.001);
+  })();
+  const total = acceptedParsed !== null && Number.isFinite(acceptedParsed) ? acceptedParsed : subtotal; // net à payer
+  const adjustment = round2(subtotal - total); // > 0 : rabais sur le total ; < 0 : majoration
+  function onRabais(text: string) {
+    if (!decimalOk(text)) return;
+    setRabaisText(text);
+    const r = parseNum(text);
+    setAcceptedText(r === null || !Number.isFinite(r) ? "" : numText(Math.max(subtotal - r, 0)));
+  }
+  function onAccepted(text: string) {
+    if (!decimalOk(text)) return;
+    setAcceptedText(text);
+    const a = parseNum(text);
+    setRabaisText(a === null || !Number.isFinite(a) ? "" : a <= subtotal ? numText(subtotal - a) : "");
+  }
+  // Arrondi vers le bas au multiple choisi (ex. 15 350 -> 15 000)
+  function roundDown(step: number) {
+    const rounded = Math.floor(total / step) * step;
+    onAccepted(numText(rounded));
+  }
+
   const minimumTotal = cart.reduce((sum, l) => sum + minLineTotal(l), 0);
   const belowMinimum = cart.length > 0 && total < minimumTotal - 0.01;
   const canSellBelowMinimum = role === "PROPRIETAIRE" || role === "GERANT" || role === "SUPER_ADMIN";
   const needsApproval = belowMinimum && !canSellBelowMinimum;
 
-  // Montants saisis. Une seule ligne laissée vide = le client paie le total (comportement habituel).
-  const parsedAmounts = payments.map((p) => (p.amount.trim() === "" ? 0 : Number(p.amount.replace(",", "."))));
-  const hasInvalidAmount = parsedAmounts.some((a) => !Number.isFinite(a) || a < 0);
-  const singleBlank = payments.length === 1 && payments[0].amount.trim() === "";
-  const paidSum =
-    payMode === "NONE" ? 0 : payMode === "FULL" && singleBlank ? total : parsedAmounts.reduce((sum, a) => sum + (Number.isFinite(a) ? a : 0), 0);
-  const remaining = total - paidSum;
+  // Paiement : espèces + mobile money ; le reste est à crédit
+  const cash = parseNum(cashText);
+  const momo = parseNum(momoText);
+  const tendered = parseNum(tenderedText);
+  const hasInvalidAmount = [cash, momo, tendered].some((v) => v !== null && !Number.isFinite(v));
+  const cashNum = cash !== null && Number.isFinite(cash) ? cash : 0;
+  const momoNum = momo !== null && Number.isFinite(momo) ? momo : 0;
+  const paidSum = round2(cashNum + momoNum);
+  const remaining = round2(total - paidSum);
   const overpaid = paidSum > total + 0.0001;
+  const tenderedNum = tendered !== null && Number.isFinite(tendered) ? tendered : 0;
+  const change = tenderedNum > 0 ? round2(tenderedNum - cashNum) : 0;
+  const tenderedShort = tenderedNum > 0 && tenderedNum < cashNum - 0.001;
+  function payAll(mode: "CASH" | "MOMO" | "CREDIT") {
+    setCashText(mode === "CASH" ? numText(total) : "");
+    setMomoText(mode === "MOMO" ? numText(total) : "");
+    if (mode !== "CASH") setTenderedText("");
+  }
 
-  // Dette (il reste quelque chose à payer) -> client identifié (nom + téléphone) obligatoire.
+  // Reste à crédit -> client identifié (nom + téléphone) obligatoire.
   const isDebt = saleType === "VENTE" && remaining > 0.0001;
-  const needsIdentity = isDebt;
   const selectedCustomer = customers?.find((c) => c.id === customerId);
   const existingNeedsPhone = !!selectedCustomer && !selectedCustomer.phone?.trim();
-  const debtIdentityMissing =
-    needsIdentity && (customerId ? existingNeedsPhone && !debtPhone.trim() : !debtName.trim() || !debtPhone.trim());
-  // « Paie une partie » : au moins un montant saisi, et moins que le total
-  const partialInvalid = saleType === "VENTE" && payMode === "PARTIAL" && (paidSum <= 0 || remaining <= 0.0001);
-  // « Paie tout » avec plusieurs modes : la somme doit couvrir le total
-  const fullInvalid = saleType === "VENTE" && payMode === "FULL" && remaining > 0.0001;
+  const debtIdentityMissing = isDebt && (customerId ? existingNeedsPhone && !debtPhone.trim() : !debtName.trim() || !debtPhone.trim());
 
-  function updatePayment(key: string, patch: Partial<PaymentLine>) {
-    setPayments((prev) => prev.map((p) => (p.key === key ? { ...p, ...patch } : p)));
-  }
-  function removePayment(key: string) {
-    setPayments((prev) => (prev.length > 1 ? prev.filter((p) => p.key !== key) : prev));
-  }
-  // Remplit une ligne avec ce qui reste à payer après les autres lignes
-  function fillRemaining(key: string) {
-    const others = payments.reduce((sum, p, i) => (p.key === key ? sum : sum + (Number.isFinite(parsedAmounts[i]) ? parsedAmounts[i] : 0)), 0);
-    updatePayment(key, { amount: String(Math.max(total - others, 0)) });
+  function resetSale() {
+    setCart([]);
+    setCustomerId("");
+    setCashText("");
+    setMomoText("");
+    setTenderedText("");
+    setNote("");
+    setDebtName("");
+    setDebtPhone("");
   }
 
   const createSale = useMutation({
     mutationFn: async (approval?: { email: string; password: string }) => {
-      if (cartHasInvalidQty) throw new Error("Une quantité ou un rabais est invalide (vérifiez les lignes en rouge).");
+      if (cartHasInvalidLine) throw new Error("Une ligne est invalide (vérifiez les lignes en rouge).");
+      if (acceptedInvalid || rabaisInvalid) throw new Error("Le rabais ou le montant accepté est invalide.");
       if (saleType === "VENTE") {
         if (hasInvalidAmount) throw new Error("Un montant de paiement est invalide.");
-        if (overpaid) throw new Error("Le total des paiements dépasse le montant de la vente.");
-        if (fullInvalid) throw new Error("Le client paie tout : le total des paiements doit couvrir le montant de la vente.");
-        if (partialInvalid) throw new Error("Saisissez le montant versé (inférieur au total).");
-        if (debtIdentityMissing) throw new Error(`Dette : le nom et le numéro de téléphone du client sont obligatoires.`);
+        if (overpaid) throw new Error("Le total payé dépasse le net à payer.");
+        if (debtIdentityMissing) throw new Error("Reste à crédit : le nom et le numéro de téléphone du client sont obligatoires.");
       }
 
-      // Identification du client (dette) : client existant (téléphone complété si besoin) ou nouveau client
+      // Identification du client à crédit : client existant (téléphone complété si besoin) ou nouveau client
       let debtorId = customerId || null;
-      if (needsIdentity) {
+      if (isDebt) {
         if (debtorId) {
           if (existingNeedsPhone) await api.put(`/customers/${debtorId}`, { phone: debtPhone.trim() });
         } else {
@@ -373,13 +356,12 @@ export default function SalesPosPage() {
       }
 
       const lines =
-        saleType === "DEVIS" || payMode === "NONE"
+        saleType === "DEVIS"
           ? []
-          : singleBlank
-          ? total > 0
-            ? [{ method: payments[0].method, amount: total }]
-            : []
-          : payments.map((p, i) => ({ method: p.method, amount: parsedAmounts[i] })).filter((p) => p.amount > 0);
+          : [
+              { method: "ESPECES", amount: cashNum },
+              { method: "MOBILE_MONEY", amount: momoNum },
+            ].filter((p) => p.amount > 0);
       const payload = {
         storeId: effectiveStoreId,
         customerId: debtorId,
@@ -387,10 +369,11 @@ export default function SalesPosPage() {
         items: cart.map((l) =>
           l.length !== null
             ? // Tôle : quantité = feuilles, prix envoyé = prix d'UNE feuille (prix au mètre x longueur)
-              { productId: l.product.id, quantity: qtyOf(l), pieceLength: lengthOf(l), unitPrice: l.unitPrice * lengthOf(l), discount: lineDiscount(l) }
-            : { productId: l.product.id, quantity: qtyOf(l), unit: l.unit, unitPrice: l.unitPrice, discount: lineDiscount(l) }
+              { productId: l.product.id, quantity: qtyOf(l), pieceLength: lengthOf(l), unitPrice: priceOf(l) * lengthOf(l), discount: 0 }
+            : { productId: l.product.id, quantity: qtyOf(l), unit: l.unit, unitPrice: priceOf(l), discount: 0 }
         ),
-        discount: Math.round(adjustment * 100) / 100,
+        discount: adjustment,
+        note: note.trim() || null,
         paidAmount: lines.reduce((sum, l) => sum + l.amount, 0),
         payments: lines,
         ...(approval ? { approval } : {}),
@@ -404,18 +387,14 @@ export default function SalesPosPage() {
       queryClient.invalidateQueries({ queryKey: ["dashboard"] });
       queryClient.invalidateQueries({ queryKey: ["stock"] });
       queryClient.invalidateQueries({ queryKey: ["sales"] });
+      queryClient.invalidateQueries({ queryKey: ["customers"] });
+      queryClient.invalidateQueries({ queryKey: ["accounting-debts"] });
+      queryClient.invalidateQueries({ queryKey: ["customer-credit"] });
       setReceiptSale(sale);
       setApprovalOpen(false);
       setApprovalEmail("");
       setApprovalPassword("");
-      setCart([]);
-      setPayments([newPaymentLine()]);
-      setCustomerId("");
-      setPayMode("FULL");
-      setDebtName("");
-      setDebtPhone("");
-      queryClient.invalidateQueries({ queryKey: ["customers"] });
-      queryClient.invalidateQueries({ queryKey: ["accounting-debts"] });
+      resetSale();
 
       // Impression automatique : vente = bordereau client + reçu magasinier ; devis = proforma.
       // Si le navigateur bloque l'impression, les boutons de la fenêtre permettent de recommencer.
@@ -437,400 +416,428 @@ export default function SalesPosPage() {
     return <EmptyState icon={ShoppingCart} title="Aucun dépôt configuré" description="Créez d'abord un dépôt dans le module Dépôts." />;
   }
 
+  const current = TABS.find((t) => t.key === tab)!;
+  const canSubmit =
+    cart.length > 0 &&
+    !cartHasInvalidLine &&
+    !acceptedInvalid &&
+    !rabaisInvalid &&
+    (saleType === "DEVIS" || (!overpaid && !hasInvalidAmount && !debtIdentityMissing));
+  const autoRebate = round2(normalTotal - total);
+
   return (
     <div>
-      <PageHeader title="Vente rapide" description="Encaissez vos clients en quelques clics" />
+      <PageHeader title="Vente rapide" description={current.help} />
 
-      <div className="grid gap-4 lg:grid-cols-3">
-        <div className="lg:col-span-2">
-          <div className="mb-3 flex flex-col gap-2 sm:flex-row">
-            <div className="relative flex-1">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input placeholder="Rechercher un produit, SKU, code-barres..." className="pl-9" value={search} onChange={(e) => setSearch(e.target.value)} autoFocus />
-            </div>
-            <Select value={effectiveStoreId} onChange={(e) => setStoreId(e.target.value)} className="sm:w-52">
-              {stores.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </Select>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {filteredProducts.map((p) => (
-              <button
-                key={p.id}
-                onClick={() => addToCart(p)}
-                className="flex flex-col items-start rounded-md border border-border bg-card p-3 text-left transition-colors hover:border-primary hover:bg-accent"
-              >
-                <span className="line-clamp-2 text-sm font-medium">{p.name}</span>
-                <span className="mt-1 text-xs text-muted-foreground">{p.sku}</span>
-                <span className="mt-2 font-display text-sm font-semibold text-primary">{formatCurrency(p.sellingPrice, currency)}</span>
-                <Badge variant={(p.totalStock ?? 0) > p.minStock ? "secondary" : "warning"} className="mt-1.5">
-                  {formatQty(p.totalStock ?? 0)} {p.unit}
-                </Badge>
-                {p.altUnit && <span className="mt-1 text-[11px] text-muted-foreground">Aussi en {p.altUnit}</span>}
-                {p.soldByLength && <span className="mt-1 text-[11px] text-muted-foreground">Prix au mètre · vendu en feuilles</span>}
-              </button>
-            ))}
-            {!filteredProducts.length && (
-              <div className="col-span-full">
-                <EmptyState icon={ShoppingCart} title="Aucun produit trouvé" />
-              </div>
+      {/* Onglets de la caisse */}
+      <div className="mb-5 flex gap-1 overflow-x-auto border-b border-border scrollbar-thin">
+        {TABS.map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            onClick={() => setTab(t.key)}
+            className={
+              "-mb-px flex items-center gap-2 whitespace-nowrap border-b-2 px-4 py-2.5 text-sm font-medium transition-colors " +
+              (tab === t.key ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")
+            }
+          >
+            <t.icon className="h-4 w-4" />
+            {t.label}
+            {t.key === "vente" && cart.length > 0 && (
+              <span className="rounded-full bg-primary px-1.5 text-[11px] font-semibold text-primary-foreground">{cart.length}</span>
             )}
-          </div>
-        </div>
+          </button>
+        ))}
+      </div>
 
-        <div>
-          <Card className="sticky top-20">
-            <CardContent className="pt-5">
-              <div className="mb-3 flex items-center gap-2">
-                <User className="h-4 w-4 text-muted-foreground" />
-                <Select value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
-                  <option value="">Client comptant</option>
-                  {customers?.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
+      {tab === "credits" && <PosCreditsTab />}
+      {tab === "catalogue" && <PosCatalogTab products={products ?? []} priceLevel={priceLevel} onAdd={addFromCatalog} />}
+
+      <div className={"grid gap-4 lg:grid-cols-2 " + (tab === "vente" ? "" : "hidden")}>
+        {/* ---------------- Nouvelle vente ---------------- */}
+        <Card className="self-start">
+          <CardContent className="space-y-4 pt-5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-lg font-semibold">{saleType === "DEVIS" ? "Nouveau devis" : "Nouvelle vente"}</h2>
+              <div className="flex rounded-md bg-secondary p-0.5 text-xs">
+                {(["VENTE", "DEVIS"] as const).map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setSaleType(t)}
+                    className={"rounded px-3 py-1 font-medium " + (saleType === t ? "bg-card text-foreground shadow-sm" : "text-muted-foreground")}
+                  >
+                    {t === "VENTE" ? "Vente" : "Devis"}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <Label>Client</Label>
+                <div className="flex gap-1.5">
+                  <Select value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
+                    <option value="">Client comptant</option>
+                    {customers?.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </Select>
+                  <Button type="button" variant="outline" size="icon" className="shrink-0" onClick={() => setNewCustOpen(true)} title="Nouveau client" aria-label="Nouveau client">
+                    <UserPlus className="h-4 w-4" />
+                  </Button>
+                </div>
+              </div>
+              <div>
+                <Label>Niveau de prix</Label>
+                <Select value={priceLevel} onChange={(e) => applyPriceLevel(e.target.value as PriceTier)}>
+                  {(Object.keys(TIER_LABELS) as PriceTier[]).map((t) => (
+                    <option key={t} value={t}>
+                      {TIER_LABELS[t]}
                     </option>
                   ))}
                 </Select>
-                <Button type="button" variant="outline" size="icon" className="shrink-0" onClick={() => setNewCustOpen(true)} title="Nouveau client" aria-label="Nouveau client">
-                  <UserPlus className="h-4 w-4" />
-                </Button>
               </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-muted-foreground">
+                {customerId ? `Client : ${selectedCustomer?.name ?? ""}${selectedCustomer?.phone ? ` · ${selectedCustomer.phone}` : ""}` : "Client comptant (sans nom) : pas de crédit possible sans nom et téléphone."}
+              </p>
+              {stores.length > 1 && (
+                <Select value={effectiveStoreId} onChange={(e) => setStoreId(e.target.value)} className="h-8 w-auto text-xs" aria-label="Dépôt">
+                  {stores.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </div>
 
-              <div className="max-h-[360px] space-y-2 overflow-y-auto overflow-x-hidden scrollbar-thin">
-                {cart.length === 0 ? (
-                  <p className="py-8 text-center text-sm text-muted-foreground">Panier vide</p>
-                ) : (
-                  cart.map((l) => {
-                    const err = qtyError(l);
-                    const unitLabel = l.length !== null ? "m" : l.unit ?? l.product.unit;
+            <div className="relative">
+              <Label>Article</Label>
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  ref={searchRef}
+                  placeholder="Chercher dans le tarif : nom, SKU ou code-barres…"
+                  className="pl-9"
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    setSearchOpen(true);
+                  }}
+                  onFocus={() => setSearchOpen(true)}
+                  onBlur={() => setTimeout(() => setSearchOpen(false), 150)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && matches[0]) {
+                      e.preventDefault();
+                      pickProduct(matches[0]);
+                    }
+                    if (e.key === "Escape") setSearchOpen(false);
+                  }}
+                  autoFocus
+                />
+              </div>
+              {searchOpen && search.trim() !== "" && (
+                <div className="absolute z-20 mt-1 max-h-72 w-full overflow-y-auto rounded-md border border-border bg-card shadow-lg scrollbar-thin">
+                  {matches.length === 0 ? (
+                    <p className="p-3 text-sm text-muted-foreground">Aucun article trouvé.</p>
+                  ) : (
+                    matches.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => pickProduct(p)}
+                        className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-accent"
+                      >
+                        <span className="min-w-0">
+                          <span className="block truncate font-medium">{p.name}</span>
+                          <span className="block text-xs text-muted-foreground">
+                            {p.sku} · stock {formatQty(p.totalStock ?? 0)} {p.unit}
+                            {p.soldByLength ? " · prix au mètre" : ""}
+                          </span>
+                        </span>
+                        <span className="shrink-0 font-semibold tabular-nums text-primary">{formatCurrency(priceForTier(p, priceLevel), currency)}</span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Lignes de la vente */}
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-border text-left text-xs text-muted-foreground">
+                    <th className="py-2 pr-2 font-medium">Article</th>
+                    <th className="w-16 py-2 pr-2 font-medium">Qté</th>
+                    <th className="w-32 py-2 pr-2 font-medium">P.U.</th>
+                    <th className="py-2 pr-2 text-right font-medium">Montant</th>
+                    <th className="w-8" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {cart.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="py-8 text-center text-sm text-muted-foreground">
+                        Cherchez un article ci-dessus pour commencer la vente.
+                      </td>
+                    </tr>
+                  )}
+                  {cart.map((l) => {
+                    const err = lineError(l);
                     const overStock = (stockDemand.get(l.product.id) ?? 0) > (l.product.totalStock ?? 0) + 1e-9;
+                    const rebate = lineNormal(l) - lineAmount(l);
                     return (
-                      <div key={l.key} className="space-y-1.5 rounded-md border border-border p-2">
-                        <div className="flex items-center gap-2">
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-sm font-medium">{l.product.name}</p>
-                            <p className="text-xs text-muted-foreground">
-                              {formatCurrency(l.unitPrice, currency)} / {unitLabel}
-                            </p>
-                          </div>
-                          <Button variant="ghost" size="icon" className="h-6 w-6" onClick={() => removeLine(l.key)}>
-                            <Trash2 className="h-3 w-3 text-destructive" />
-                          </Button>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Button variant="outline" size="icon" className="h-7 w-7 shrink-0" onClick={() => stepQty(l.key, -1)} aria-label="Moins">
-                            <Minus className="h-3 w-3" />
-                          </Button>
-                          <Input
-                            type="text"
-                            inputMode="decimal"
-                            value={l.qty}
-                            onChange={(e) => setQtyText(l.key, e.target.value)}
-                            onFocus={(e) => e.target.select()}
-                            aria-label="Quantité"
-                            className={"h-7 w-16 px-1 text-center text-sm tabular-nums " + (err ? "border-destructive" : "")}
-                          />
-                          <Button variant="outline" size="icon" className="h-7 w-7 shrink-0" onClick={() => stepQty(l.key, 1)} aria-label="Plus">
-                            <Plus className="h-3 w-3" />
-                          </Button>
-                          {l.length !== null ? (
-                            <span className="text-xs text-muted-foreground">{qtyOf(l) > 1 ? "feuilles" : "feuille"}</span>
-                          ) : l.product.altUnit ? (
-                            <Select value={l.unit ?? ""} onChange={(e) => setLineUnit(l.key, e.target.value || null)} className="h-7 min-w-0 flex-1 px-1.5 text-xs">
+                      <tr key={l.key} className="border-b border-border align-top">
+                        <td className="py-2 pr-2">
+                          <p className="font-medium leading-tight">{l.product.name}</p>
+                          {l.product.altUnit && l.length === null && (
+                            <Select value={l.unit ?? ""} onChange={(e) => setLineUnit(l.key, e.target.value || null)} className="mt-1 h-7 px-1.5 text-xs">
                               <option value="">{l.product.unit}</option>
                               <option value={l.product.altUnit}>
                                 {l.product.altUnit} (= {formatQty(l.product.altUnitFactor ?? 1)} {l.product.unit})
                               </option>
                             </Select>
-                          ) : (
-                            <span className="text-xs text-muted-foreground">{l.product.unit}</span>
                           )}
-                          <span className="ml-auto shrink-0 text-sm font-medium tabular-nums">{formatCurrency(lineAmount(l), currency)}</span>
-                        </div>
-                        {l.length !== null && (
-                          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                            <span>de</span>
-                            <Input
-                              type="text"
-                              inputMode="decimal"
-                              value={l.length}
-                              onChange={(e) => setLengthText(l.key, e.target.value)}
-                              onFocus={(e) => e.target.select()}
-                              placeholder="long."
-                              aria-label="Longueur d'une feuille (m)"
-                              autoFocus={l.length === ""}
-                              className={"h-7 w-16 px-1 text-center text-sm tabular-nums " + (err ? "border-destructive" : "")}
-                            />
-                            <span>m</span>
-                            {lengthOf(l) > 0 && <span className="ml-auto whitespace-nowrap font-medium text-foreground tabular-nums">= {formatQty(metersOf(l))} m</span>}
-                          </div>
-                        )}
-                        {err && <p className="text-xs font-medium text-destructive">{err}</p>}
-                        {!err && overStock && saleType === "VENTE" && (
-                          <p className="text-xs font-medium text-warning">
-                            Stock insuffisant : {formatQty(stockDemand.get(l.product.id) ?? 0)} {l.product.unit} demandés, {formatQty(l.product.totalStock ?? 0)} disponibles. La vente reste possible : le stock passera en négatif jusqu'à la prochaine entrée.
-                          </p>
-                        )}
-                        <div className="flex items-center gap-1.5">
-                          <Select
-                            value={l.priceTier}
-                            onChange={(e) => setLineTier(l.key, e.target.value as PriceTier)}
-                            className="h-6 min-w-0 flex-1 px-1.5 text-[11px]"
-                          >
-                            {l.unit === null ? (
-                              <>
-                                <option value="VENTE">Prix de vente</option>
-                                <option value="GROSSISTE">Prix grossiste{l.product.wholesalePrice == null ? " (indispo → vente)" : ""}</option>
-                                <option value="REVENDEUR">Prix revendeur{l.product.resellerPrice == null ? " (indispo → vente)" : ""}</option>
-                                <option value="PROMOTIONNEL">Prix promotionnel{l.product.promoPrice == null ? " (indispo → vente)" : ""}</option>
-                              </>
-                            ) : (
-                              <>
-                                <option value="VENTE">Prix de vente</option>
-                                <option value="GROSSISTE">Prix grossiste{l.product.altWholesalePrice == null ? " (indispo → vente)" : ""}</option>
-                                <option value="REVENDEUR">Prix revendeur{l.product.altResellerPrice == null ? " (indispo → vente)" : ""}</option>
-                              </>
-                            )}
-                          </Select>
-                        </div>
-                        {/* Champ rabais toujours visible sur chaque ligne */}
-                        <div className="flex items-center gap-1.5 text-xs">
+                          {l.length !== null && (
+                            <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+                              <span>{qtyOf(l) > 1 ? "feuilles" : "feuille"} de</span>
+                              <Input
+                                type="text"
+                                inputMode="decimal"
+                                value={l.length}
+                                onChange={(e) => decimalOk(e.target.value) && patchLine(l.key, { length: e.target.value })}
+                                onFocus={(e) => e.target.select()}
+                                placeholder="long."
+                                aria-label="Longueur d'une feuille (m)"
+                                autoFocus={l.length === ""}
+                                className="h-7 w-16 px-1 text-center text-sm tabular-nums"
+                              />
+                              <span>m{lengthOf(l) > 0 ? ` = ${formatQty(metersOf(l))} m` : ""}</span>
+                            </div>
+                          )}
+                          {rebate > 0.005 && (
+                            // Rabais calculé automatiquement : prix normal comparé au prix saisi
+                            <p className="mt-1 text-xs text-muted-foreground tabular-nums">
+                              Prix normal <span className="line-through">{formatCurrency(lineNormal(l), currency)}</span> · rabais{" "}
+                              <span className="font-medium text-warning">−{formatCurrency(rebate, currency)}</span>
+                            </p>
+                          )}
+                          {err && <p className="mt-1 text-xs font-medium text-destructive">{err}</p>}
+                          {!err && overStock && saleType === "VENTE" && (
+                            <p className="mt-1 text-xs font-medium text-warning">
+                              Stock insuffisant ({formatQty(l.product.totalStock ?? 0)} {l.product.unit} dispo) : le stock passera en négatif.
+                            </p>
+                          )}
+                        </td>
+                        <td className="py-2 pr-2">
                           <Input
                             type="text"
                             inputMode="decimal"
-                            value={l.discText}
-                            onChange={(e) => setDiscText(l.key, e.target.value)}
+                            value={l.qty}
+                            onChange={(e) => decimalOk(e.target.value) && patchLine(l.key, { qty: e.target.value })}
                             onFocus={(e) => e.target.select()}
-                            placeholder="Rabais"
-                            aria-label="Rabais sur la ligne"
-                            className={"h-6 w-20 min-w-0 flex-1 px-1 text-right text-xs tabular-nums " + (discError(l) ? "border-destructive" : "")}
+                            aria-label="Quantité"
+                            className="h-9 px-2 tabular-nums"
                           />
-                          <div className="flex shrink-0 overflow-hidden rounded border border-border">
-                            {([[false, currency === "XOF" || currency === "XAF" ? "FCFA" : currency], [true, "%"]] as const).map(([pct, label]) => (
-                              <button
-                                key={label}
-                                type="button"
-                                onClick={() => setDiscPct(l.key, pct)}
-                                className={"px-1.5 py-0.5 text-[11px] font-medium " + (l.discPct === pct ? "bg-primary text-primary-foreground" : "hover:bg-secondary")}
-                              >
-                                {label}
-                              </button>
-                            ))}
-                          </div>
-                          {l.discText.trim() !== "" && (
-                            <Button type="button" variant="ghost" size="icon" className="ml-auto h-6 w-6 shrink-0" onClick={() => clearDisc(l.key)} aria-label="Effacer le rabais" title="Effacer le rabais">
-                              <X className="h-3 w-3" />
-                            </Button>
-                          )}
-                        </div>
-                        {lineNormal(l) - lineAmount(l) > 0.005 && (
-                          // Rabais calculé automatiquement : prix normal comparé au prix facturé
-                          <p className="text-xs text-muted-foreground tabular-nums">
-                            Prix normal <span className="line-through">{formatCurrency(lineNormal(l), currency)}</span> · rabais{" "}
-                            <span className="font-medium text-warning">−{formatCurrency(lineNormal(l) - lineAmount(l), currency)}</span>
-                          </p>
-                        )}
-                        {discError(l) && <p className="text-xs font-medium text-destructive">{discError(l)}</p>}
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-
-              <div className="mt-4 space-y-2 border-t border-border pt-3">
-                {normalTotal - subtotal > 0.005 && (
-                  <div className="flex justify-between text-sm">
-                    <span className="text-muted-foreground">Rabais sur les produits</span>
-                    <span className="font-medium tabular-nums text-warning">−{formatCurrency(normalTotal - subtotal, currency)}</span>
-                  </div>
-                )}
-                <div className="flex justify-between text-sm">
-                  <span className="text-muted-foreground">Sous-total</span>
-                  <span className="font-medium tabular-nums">{formatCurrency(subtotal, currency)}</span>
-                </div>
-                {cart.length > 0 && (
-                  <div className="rounded-md bg-secondary/50 p-2 text-xs">
-                    <div className="flex justify-between">
-                      <span className="text-muted-foreground">Total au prix normal</span>
-                      <span className="font-medium tabular-nums">{formatCurrency(normalTotal, currency)}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-muted-foreground">Minimum à ne pas descendre en dessous (somme des prix revendeur)</span>
-                      <span className="ml-2 shrink-0 font-semibold tabular-nums">{formatCurrency(minimumTotal, currency)}</span>
-                    </div>
-                  </div>
-                )}
-                <div className="flex items-center justify-between gap-2 font-display text-base font-semibold">
-                  <span>Total à facturer</span>
-                  <Input
-                    type="text"
-                    inputMode="decimal"
-                    value={customTotal}
-                    onChange={(e) => setCustomTotal(e.target.value)}
-                    onFocus={(e) => e.target.select()}
-                    placeholder={String(subtotal)}
-                    aria-label="Total à facturer"
-                    className={"h-9 w-36 text-right tabular-nums " + (customInvalid ? "border-destructive" : belowMinimum ? "border-warning" : "")}
-                    disabled={!cart.length}
-                  />
-                </div>
-                {customInvalid && <p className="text-xs font-medium text-destructive">Montant invalide.</p>}
-                {cart.length > 0 && !customInvalid && Math.abs(normalTotal - total) > 0.005 && (
-                  // Comparaison automatique avec le prix normal, dès que le prix facturé change
-                  <div className={"rounded-md p-2 text-sm font-medium " + (total < normalTotal ? "bg-warning/10 text-warning" : "bg-success/10 text-success")}>
-                    <div className="flex flex-wrap justify-between gap-x-2">
-                      <span>{total < normalTotal ? "Rabais accordé" : "Majoration"}</span>
-                      <span className="tabular-nums">
-                        {total < normalTotal ? "−" : "+"}
-                        {formatCurrency(Math.abs(normalTotal - total), currency)}
-                      </span>
-                    </div>
-                    <p className="text-xs font-normal opacity-80 tabular-nums">
-                      Prix normal {formatCurrency(normalTotal, currency)} → facturé {formatCurrency(total, currency)}
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              <div className="mt-4 space-y-3">
-                <div>
-                  <Label>Type</Label>
-                  <Select value={saleType} onChange={(e) => setSaleType(e.target.value as any)}>
-                    <option value="VENTE">Vente</option>
-                    <option value="DEVIS">Devis</option>
-                  </Select>
-                </div>
-                {saleType === "VENTE" && (
-                  <>
-                    <div className="space-y-2">
-                      <div className="grid grid-cols-3 gap-1 rounded-md bg-secondary/50 p-1 text-xs">
-                        {([
-                          ["FULL", "Paie tout"],
-                          ["PARTIAL", "Paie une partie"],
-                          ["NONE", "Ne paie rien"],
-                        ] as const).map(([mode, label]) => (
-                          <button
-                            key={mode}
-                            type="button"
-                            onClick={() => setPayMode(mode)}
-                            className={"rounded px-2 py-1.5 font-medium transition-colors " + (payMode === mode ? "bg-primary text-primary-foreground" : "hover:bg-secondary")}
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                      {payMode !== "NONE" && (
-                      <div className="flex items-center justify-between">
-                        <Label className="mb-0">Paiement</Label>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="h-7 px-2 text-xs"
-                          onClick={() => setPayments((prev) => [...prev, newPaymentLine()])}
-                          disabled={payments.length >= 4}
-                        >
-                          <Plus className="h-3 w-3" />
-                          Ajouter un mode
-                        </Button>
-                      </div>
-                      )}
-
-                      {payMode !== "NONE" && payments.map((p) => (
-                        <div key={p.key} className="flex items-center gap-1.5">
-                          <Select value={p.method} onChange={(e) => updatePayment(p.key, { method: e.target.value })} className="w-32 shrink-0">
-                            {PAYMENT_METHODS.map((m) => (
-                              <option key={m} value={m}>
-                                {paymentLabel(m)}
-                              </option>
-                            ))}
-                          </Select>
+                        </td>
+                        <td className="py-2 pr-2">
                           <Input
-                            type="number"
-                            min={0}
+                            type="text"
                             inputMode="decimal"
-                            placeholder={payMode === "FULL" && payments.length === 1 ? String(total) : "Montant versé"}
-                            value={p.amount}
-                            onChange={(e) => updatePayment(p.key, { amount: e.target.value })}
+                            value={l.price}
+                            onChange={(e) => decimalOk(e.target.value) && patchLine(l.key, { price: e.target.value })}
+                            onFocus={(e) => e.target.select()}
+                            aria-label={l.length !== null ? "Prix au mètre" : "Prix unitaire"}
+                            title={l.length !== null ? "Prix au mètre" : "Prix unitaire"}
+                            className={"h-9 px-2 tabular-nums " + (rebate > 0.005 ? "border-warning" : "")}
                           />
-                          {payments.length > 1 && (
-                            <>
-                              <Button type="button" variant="outline" size="sm" className="h-9 px-2 text-xs" onClick={() => fillRemaining(p.key)} title="Mettre ce qui reste à payer">
-                                Solde
-                              </Button>
-                              <Button type="button" variant="ghost" size="icon" className="h-9 w-9 shrink-0" onClick={() => removePayment(p.key)} aria-label="Retirer ce mode">
-                                <Trash2 className="h-4 w-4 text-destructive" />
-                              </Button>
-                            </>
-                          )}
-                        </div>
-                      ))}
+                          {l.length !== null && <p className="mt-0.5 text-[11px] text-muted-foreground">par mètre</p>}
+                        </td>
+                        <td className="py-2 pr-2 pt-4 text-right font-medium tabular-nums">{formatCurrency(lineAmount(l), currency)}</td>
+                        <td className="py-2 pt-2.5">
+                          <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => removeLine(l.key)} aria-label="Retirer la ligne">
+                            <X className="h-4 w-4" />
+                          </Button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </CardContent>
+        </Card>
 
-                      <div className="space-y-0.5 rounded-md bg-secondary/50 p-2 text-xs">
-                        <div className="flex justify-between">
-                          <span className="text-muted-foreground">Payé</span>
-                          <span className="font-medium tabular-nums">{formatCurrency(paidSum, currency)}</span>
-                        </div>
-                        {overpaid ? (
-                          <p className="font-medium text-destructive">Le total payé dépasse le montant de la vente de {formatCurrency(paidSum - total, currency)}.</p>
-                        ) : (
-                          <div className="flex justify-between">
-                            <span className="text-muted-foreground">Reste à payer</span>
-                            <span className={"font-medium tabular-nums " + (remaining > 0.0001 ? "text-warning" : "")}>{formatCurrency(Math.max(remaining, 0), currency)}</span>
-                          </div>
-                        )}
-                      </div>
-
-                      {needsIdentity && (
-                        <div className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-2">
-                          <p className="text-xs font-medium text-warning">
-                            Dette de {formatCurrency(Math.max(remaining, 0), currency)} : le nom et le numéro du client sont obligatoires.
-                          </p>
-                          {!customerId ? (
-                            <>
-                              <Input placeholder="Nom du client *" value={debtName} onChange={(e) => setDebtName(e.target.value)} />
-                              <Input type="tel" inputMode="tel" placeholder="Numéro de téléphone *" value={debtPhone} onChange={(e) => setDebtPhone(e.target.value)} />
-                              <p className="text-[11px] text-muted-foreground">Ou choisissez un client existant en haut du panier.</p>
-                            </>
-                          ) : existingNeedsPhone ? (
-                            <>
-                              <p className="text-xs">
-                                <span className="font-medium">{selectedCustomer?.name}</span> n'a pas de numéro enregistré.
-                              </p>
-                              <Input type="tel" inputMode="tel" placeholder="Numéro de téléphone *" value={debtPhone} onChange={(e) => setDebtPhone(e.target.value)} />
-                            </>
-                          ) : (
-                            <p className="text-xs">
-                              Client : <span className="font-medium">{selectedCustomer?.name}</span> · {selectedCustomer?.phone}
-                            </p>
-                          )}
-                        </div>
-                      )}
-                      {fullInvalid && payments.length > 1 && (
-                        <p className="text-xs font-medium text-destructive">Le total payé ne couvre pas la vente. Choisissez « Paie une partie » pour enregistrer une dette.</p>
-                      )}
-                    </div>
-                  </>
-                )}
-
-                {belowMinimum && (
-                  <p className="rounded-md bg-warning/10 p-2 text-xs font-medium text-warning">
-                    Total sous le minimum autorisé ({formatCurrency(minimumTotal, currency)}).{" "}
-                    {needsApproval ? "L'accord d'un gérant ou du propriétaire sera demandé." : "Vous pouvez valider (gérant/propriétaire)."}
-                  </p>
-                )}
-
-                <Button className="w-full" size="lg" disabled={!cart.length || cartHasInvalidQty || customInvalid || (saleType === "VENTE" && (overpaid || hasInvalidAmount || fullInvalid || partialInvalid || debtIdentityMissing))} loading={createSale.isPending} onClick={() => (needsApproval ? setApprovalOpen(true) : createSale.mutate(undefined))}>
-                  {saleType === "DEVIS" ? "Créer le devis" : "Valider la vente"}
-                </Button>
+        {/* ---------------- Paiement ---------------- */}
+        <Card className="self-start lg:sticky lg:top-20">
+          <CardContent className="space-y-3 pt-5">
+            <h2 className="font-display text-lg font-semibold">Paiement</h2>
+            <div className="space-y-1 text-sm">
+              {normalTotal - subtotal > 0.005 && (
+                <div className="flex justify-between text-muted-foreground">
+                  <span>Prix normal</span>
+                  <span className="tabular-nums line-through">{formatCurrency(normalTotal, currency)}</span>
+                </div>
+              )}
+              <div className="flex justify-between">
+                <span>Total</span>
+                <span className="font-medium tabular-nums">{formatCurrency(subtotal, currency)}</span>
               </div>
-            </CardContent>
-          </Card>
-        </div>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <Label className="mb-0">Rabais</Label>
+              <Input
+                type="text"
+                inputMode="decimal"
+                value={rabaisText}
+                onChange={(e) => onRabais(e.target.value)}
+                onFocus={(e) => e.target.select()}
+                placeholder="0"
+                aria-label="Rabais"
+                disabled={!cart.length}
+                className={"h-9 w-40 text-right tabular-nums " + (rabaisInvalid ? "border-destructive" : "")}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <Label className="mb-0">Montant accepté (après rabais)</Label>
+              <Input
+                type="text"
+                inputMode="decimal"
+                value={acceptedText}
+                onChange={(e) => onAccepted(e.target.value)}
+                onFocus={(e) => e.target.select()}
+                placeholder={cart.length ? `ex. ${numText(subtotal)}` : "0"}
+                aria-label="Montant accepté"
+                disabled={!cart.length}
+                className={"h-9 w-40 text-right tabular-nums " + (acceptedInvalid ? "border-destructive" : belowMinimum ? "border-warning" : "")}
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" size="sm" disabled={!cart.length || total < 500} onClick={() => roundDown(500)}>
+                Arrondir à 500
+              </Button>
+              <Button type="button" variant="outline" size="sm" disabled={!cart.length || total < 1000} onClick={() => roundDown(1000)}>
+                Arrondir à 1 000
+              </Button>
+            </div>
+            {rabaisInvalid && <p className="text-xs font-medium text-destructive">Le rabais dépasse le total.</p>}
+
+            <div className="flex items-end justify-between border-t border-border pt-3">
+              <span className="font-semibold">Net à payer</span>
+              <span className="font-display text-3xl font-bold tabular-nums text-primary">{formatCurrency(total, currency)}</span>
+            </div>
+            {cart.length > 0 && Math.abs(autoRebate) > 0.005 && (
+              // Comparaison automatique avec le prix normal, dès que les prix ou le montant changent
+              <div className={"rounded-md p-2 text-sm font-medium " + (autoRebate > 0 ? "bg-warning/10 text-warning" : "bg-success/10 text-success")}>
+                <div className="flex flex-wrap justify-between gap-x-2">
+                  <span>{autoRebate > 0 ? "Rabais accordé" : "Majoration"}</span>
+                  <span className="tabular-nums">
+                    {autoRebate > 0 ? "−" : "+"}
+                    {formatCurrency(Math.abs(autoRebate), currency)}
+                  </span>
+                </div>
+                <p className="text-xs font-normal opacity-80 tabular-nums">
+                  Prix normal {formatCurrency(normalTotal, currency)} → net {formatCurrency(total, currency)}
+                </p>
+              </div>
+            )}
+            {belowMinimum && (
+              <p className="rounded-md bg-warning/10 p-2 text-xs font-medium text-warning">
+                Sous le minimum autorisé ({formatCurrency(minimumTotal, currency)}).{" "}
+                {needsApproval ? "L'accord d'un gérant ou du propriétaire sera demandé." : "Vous pouvez valider (gérant/propriétaire)."}
+              </p>
+            )}
+
+            {saleType === "VENTE" && (
+              <>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <Label>Espèces</Label>
+                    <Input type="text" inputMode="decimal" value={cashText} onChange={(e) => decimalOk(e.target.value) && setCashText(e.target.value)} onFocus={(e) => e.target.select()} placeholder="0" className="tabular-nums" />
+                  </div>
+                  <div>
+                    <Label>Mobile money / dépôt</Label>
+                    <Input type="text" inputMode="decimal" value={momoText} onChange={(e) => decimalOk(e.target.value) && setMomoText(e.target.value)} onFocus={(e) => e.target.select()} placeholder="0" className="tabular-nums" />
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <Button type="button" variant="outline" size="sm" disabled={!cart.length} onClick={() => payAll("CASH")}>
+                    Tout espèces
+                  </Button>
+                  <Button type="button" variant="outline" size="sm" disabled={!cart.length} onClick={() => payAll("MOMO")}>
+                    Tout mobile money
+                  </Button>
+                  <Button type="button" variant="outline" size="sm" disabled={!cart.length} onClick={() => payAll("CREDIT")}>
+                    Tout à crédit
+                  </Button>
+                </div>
+                <div>
+                  <Label>Billets remis par le client (pour la monnaie)</Label>
+                  <Input type="text" inputMode="decimal" value={tenderedText} onChange={(e) => decimalOk(e.target.value) && setTenderedText(e.target.value)} onFocus={(e) => e.target.select()} placeholder="facultatif" className="tabular-nums" />
+                </div>
+                <div className="space-y-1 text-sm">
+                  <div className="flex justify-between">
+                    <span>Monnaie à rendre</span>
+                    <span className="font-medium tabular-nums">{formatCurrency(Math.max(change, 0), currency)}</span>
+                  </div>
+                  {tenderedShort && <p className="text-xs font-medium text-destructive">Les billets remis ne couvrent pas la part en espèces.</p>}
+                  {overpaid ? (
+                    <p className="text-xs font-medium text-destructive">Le total payé dépasse le net à payer de {formatCurrency(paidSum - total, currency)}.</p>
+                  ) : (
+                    <div className="flex justify-between">
+                      <span>Reste à crédit (complément non payé)</span>
+                      <span className={"font-medium tabular-nums " + (remaining > 0.0001 ? "text-warning" : "")}>{formatCurrency(Math.max(remaining, 0), currency)}</span>
+                    </div>
+                  )}
+                </div>
+
+                {isDebt && cart.length > 0 && (
+                  <div className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-2">
+                    <p className="text-xs font-medium text-warning">Un reste à crédit demande le nom et le numéro du client.</p>
+                    {!customerId ? (
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <Input placeholder="Nom du client *" value={debtName} onChange={(e) => setDebtName(e.target.value)} />
+                        <Input type="tel" inputMode="tel" placeholder="Numéro de téléphone *" value={debtPhone} onChange={(e) => setDebtPhone(e.target.value)} />
+                      </div>
+                    ) : existingNeedsPhone ? (
+                      <>
+                        <p className="text-xs">
+                          <span className="font-medium">{selectedCustomer?.name}</span> n'a pas de numéro enregistré.
+                        </p>
+                        <Input type="tel" inputMode="tel" placeholder="Numéro de téléphone *" value={debtPhone} onChange={(e) => setDebtPhone(e.target.value)} />
+                      </>
+                    ) : (
+                      <p className="text-xs">
+                        Client : <span className="font-medium">{selectedCustomer?.name}</span> · {selectedCustomer?.phone}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+
+            <div>
+              <Label>Observation</Label>
+              <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="facultatif" maxLength={500} />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <Button size="lg" disabled={!canSubmit} loading={createSale.isPending} onClick={() => (needsApproval ? setApprovalOpen(true) : createSale.mutate(undefined))}>
+                {saleType === "DEVIS" ? "Créer le devis" : "Enregistrer la vente"}
+              </Button>
+              <Button size="lg" variant="outline" onClick={resetSale} disabled={createSale.isPending}>
+                Vider
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
       </div>
 
       <Dialog open={!!receiptSale} onOpenChange={(v) => !v && setReceiptSale(null)}>
@@ -850,6 +857,24 @@ export default function SalesPosPage() {
                   <span>{formatCurrency(it.total, currency)}</span>
                 </div>
               ))}
+              {(() => {
+                // Rabais accordé par rapport au prix de vente normal (tarif, lignes et total)
+                const normal = receiptSale.items.reduce((sum, it) => sum + it.quantity * it.unitPrice + (it.priceDiscount ?? 0), 0);
+                const rebate = normal - receiptSale.totalAmount;
+                return rebate > 0.005 ? (
+                  <div className="space-y-0.5 border-t border-border pt-2">
+                    <div className="flex justify-between">
+                      <span>Prix normal</span>
+                      <span>{formatCurrency(normal, currency)}</span>
+                    </div>
+                    <div className="flex justify-between font-semibold text-warning">
+                      <span>RABAIS ACCORDÉ</span>
+                      <span>−{formatCurrency(rebate, currency)}</span>
+                    </div>
+                  </div>
+                ) : null;
+              })()}
+              {receiptSale.note && <p className="border-t border-border pt-2">Observation : {receiptSale.note}</p>}
               <div className="border-t border-border pt-2 flex justify-between font-semibold">
                 <span>TOTAL</span>
                 <span>{formatCurrency(receiptSale.totalAmount, currency)}</span>
