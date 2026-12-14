@@ -52,6 +52,16 @@ function altPrice(product: Product): number {
 }
 // Prix du tarif choisi ; si ce tarif n'est pas renseigné sur la fiche produit, prix de vente normal.
 export function priceForTier(product: Product, tier: PriceTier, alt = false): number {
+  const set = (v: number | null | undefined) => (v != null && v > 0 ? v : null);
+  product = {
+    ...product,
+    wholesalePrice: set(product.wholesalePrice),
+    resellerPrice: set(product.resellerPrice),
+    promoPrice: set(product.promoPrice),
+    altSellingPrice: set(product.altSellingPrice),
+    altWholesalePrice: set(product.altWholesalePrice),
+    altResellerPrice: set(product.altResellerPrice),
+  };
   if (alt) {
     if (tier === "GROSSISTE") return product.altWholesalePrice ?? altPrice(product);
     if (tier === "REVENDEUR") return product.altResellerPrice ?? altPrice(product);
@@ -452,7 +462,7 @@ export default function SalesPosPage() {
       {tab === "credits" && <PosCreditsTab />}
       {tab === "catalogue" && <PosCatalogTab products={products ?? []} priceLevel={priceLevel} onAdd={addFromCatalog} />}
 
-      <div className={"grid gap-4 lg:grid-cols-2 " + (tab === "vente" ? "" : "hidden")}>
+      <div className={"grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] " + (tab === "vente" ? "" : "hidden")}>
         {/* ---------------- Nouvelle vente ---------------- */}
         <Card className="self-start">
           <CardContent className="space-y-4 pt-5">
@@ -574,8 +584,8 @@ export default function SalesPosPage() {
                 <thead>
                   <tr className="border-b border-border text-left text-xs text-muted-foreground">
                     <th className="py-2 pr-2 font-medium">Article</th>
-                    <th className="w-16 py-2 pr-2 font-medium">Qté</th>
-                    <th className="w-32 py-2 pr-2 font-medium">P.U.</th>
+                    <th className="py-2 pr-2 font-medium">Qté</th>
+                    <th className="py-2 pr-2 font-medium">P.U.</th>
                     <th className="py-2 pr-2 text-right font-medium">Montant</th>
                     <th className="w-8" />
                   </tr>
@@ -596,6 +606,10 @@ export default function SalesPosPage() {
                       <tr key={l.key} className="border-b border-border align-top">
                         <td className="py-2 pr-2">
                           <p className="font-medium leading-tight">{l.product.name}</p>
+                          <p className="text-xs text-muted-foreground tabular-nums">
+                            {TIER_LABELS[priceLevel]} : {formatCurrency(priceForTier(l.product, priceLevel, l.unit !== null), currency)}
+                            {l.length !== null ? " / m" : ` / ${l.unit ?? l.product.unit}`}
+                          </p>
                           {l.product.altUnit && l.length === null && (
                             <Select value={l.unit ?? ""} onChange={(e) => setLineUnit(l.key, e.target.value || null)} className="mt-1 h-7 px-1.5 text-xs">
                               <option value="">{l.product.unit}</option>
@@ -643,7 +657,7 @@ export default function SalesPosPage() {
                             onChange={(e) => decimalOk(e.target.value) && patchLine(l.key, { qty: e.target.value })}
                             onFocus={(e) => e.target.select()}
                             aria-label="Quantité"
-                            className="h-9 px-2 tabular-nums"
+                            className="h-9 w-16 px-2 text-center tabular-nums"
                           />
                         </td>
                         <td className="py-2 pr-2">
@@ -655,11 +669,11 @@ export default function SalesPosPage() {
                             onFocus={(e) => e.target.select()}
                             aria-label={l.length !== null ? "Prix au mètre" : "Prix unitaire"}
                             title={l.length !== null ? "Prix au mètre" : "Prix unitaire"}
-                            className={"h-9 px-2 tabular-nums " + (rebate > 0.005 ? "border-warning" : "")}
+                            className={"h-9 w-24 px-2 text-right font-medium tabular-nums " + (rebate > 0.005 ? "border-warning" : "")}
                           />
                           {l.length !== null && <p className="mt-0.5 text-[11px] text-muted-foreground">par mètre</p>}
                         </td>
-                        <td className="py-2 pr-2 pt-4 text-right font-medium tabular-nums">{formatCurrency(lineAmount(l), currency)}</td>
+                        <td className="whitespace-nowrap py-2 pr-2 pt-4 text-right font-medium tabular-nums">{formatCurrency(lineAmount(l), currency)}</td>
                         <td className="py-2 pt-2.5">
                           <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => removeLine(l.key)} aria-label="Retirer la ligne">
                             <X className="h-4 w-4" />
@@ -766,7 +780,7 @@ export default function SalesPosPage() {
                     <Input type="text" inputMode="decimal" value={momoText} onChange={(e) => decimalOk(e.target.value) && setMomoText(e.target.value)} onFocus={(e) => e.target.select()} placeholder="0" className="tabular-nums" />
                   </div>
                 </div>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="flex flex-wrap gap-2 [&>*]:flex-1 [&>*]:whitespace-nowrap">
                   <Button type="button" variant="outline" size="sm" disabled={!cart.length} onClick={() => payAll("CASH")}>
                     Tout espèces
                   </Button>
