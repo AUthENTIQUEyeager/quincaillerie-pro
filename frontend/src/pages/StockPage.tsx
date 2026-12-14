@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus, Warehouse, Search, Check, X } from "lucide-react";
 import { api } from "@/lib/api";
+import { searchProducts } from "@/lib/productSearch";
 import { PageHeader } from "@/components/common/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
@@ -74,9 +75,7 @@ export default function StockPage() {
 
   const filteredProducts = useMemo(() => {
     if (!products) return [];
-    const q = productSearch.trim().toLowerCase();
-    if (!q) return products.slice(0, 20);
-    return products.filter((p) => p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q) || p.barcode?.toLowerCase().includes(q)).slice(0, 20);
+    return searchProducts(products, productSearch).slice(0, 20);
   }, [products, productSearch]);
 
   const groupedByStore = useMemo(() => {

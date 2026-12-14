@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus, Search, Pencil, Trash2, Package, ImageOff } from "lucide-react";
 import { api } from "@/lib/api";
+import { searchProducts } from "@/lib/productSearch";
 import { useAuthStore } from "@/store/authStore";
 import { PageHeader } from "@/components/common/PageHeader";
 import { Button } from "@/components/ui/button";
@@ -69,9 +70,7 @@ export default function ProductsPage() {
 
   const filtered = useMemo(() => {
     if (!products) return [];
-    const q = search.trim().toLowerCase();
-    if (!q) return products;
-    return products.filter((p) => p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q) || p.barcode?.toLowerCase().includes(q));
+    return searchProducts(products, search);
   }, [products, search]);
 
   const saveMutation = useMutation({

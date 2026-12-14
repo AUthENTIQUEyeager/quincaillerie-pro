@@ -7,6 +7,7 @@ import { Input, Label, Select } from "@/components/ui/input";
 import { Card, CardContent } from "@/components/ui/card";
 import { EmptyState } from "@/components/common/EmptyState";
 import { formatCurrency, formatQty } from "@/lib/utils";
+import { searchProducts } from "@/lib/productSearch";
 import type { Product } from "@/types";
 import type { PriceTier } from "@/pages/SalesPosPage";
 
@@ -30,11 +31,10 @@ export function PosCatalogTab({ products, priceLevel, onAdd }: { products: Produ
   }, [products]);
 
   const rows = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return products
-      .filter((p) => !family || p.categoryId === family)
-      .filter((p) => !q || p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q) || p.barcode?.toLowerCase().includes(q))
-      .sort((a, b) => a.name.localeCompare(b.name));
+    const inFamily = products.filter((p) => !family || p.categoryId === family);
+    // Sans recherche : ordre alphabétique ; avec recherche : les plus pertinents d'abord
+    if (!search.trim()) return [...inFamily].sort((a, b) => a.name.localeCompare(b.name));
+    return searchProducts(inFamily, search);
   }, [products, search, family]);
 
   const costVisible = isManager && showCost;

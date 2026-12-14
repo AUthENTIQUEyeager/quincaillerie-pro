@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Search, ShoppingCart, UserPlus, Printer, X, BookOpen, HandCoins } from "lucide-react";
 import { api } from "@/lib/api";
+import { searchProducts } from "@/lib/productSearch";
 import { useAuthStore } from "@/store/authStore";
 import { PageHeader } from "@/components/common/PageHeader";
 import { Button } from "@/components/ui/button";
@@ -200,11 +201,9 @@ export default function SalesPosPage() {
 
   // Recherche dans le tarif : nom, SKU ou code-barres
   const matches = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!products || !q) return [];
-    return products
-      .filter((p) => p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q) || p.barcode?.toLowerCase().includes(q))
-      .slice(0, 8);
+    // Recherche tolérante : fautes, abréviations, accents, mots dans le désordre
+    if (!products || !search.trim()) return [];
+    return searchProducts(products, search).slice(0, 8);
   }, [products, search]);
 
   function addToCart(product: Product) {
