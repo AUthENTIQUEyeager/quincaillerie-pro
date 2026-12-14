@@ -1,3 +1,4 @@
+import { computeCashDay } from "../lib/cashDay";
 import { Router } from "express";
 import { prisma } from "../lib/prisma";
 import { requireAuth, requireCompany, requireRole } from "../middleware/auth";
@@ -146,7 +147,7 @@ router.get(
     }
     const range = { gte: start, lt: end };
 
-    const [sales, purchases, expenses, custPayments, supPayments, deliveries, salePayments] = await Promise.all([
+    const [sales, purchases, expenses, custPayments, supPayments, deliveries] = await Promise.all([
       prisma.sale.findMany({
         where: { companyId, createdAt: range },
         orderBy: { createdAt: "asc" },
@@ -165,7 +166,7 @@ router.get(
       prisma.customerPayment.findMany({
         where: { customer: { companyId }, createdAt: range },
         orderBy: { createdAt: "asc" },
-        select: { id: true, amount: true, method: true, createdAt: true, customer: { select: { name: true } } },
+        select: { id: true, amount: true, method: true, createdAt: true, customer: { select: { name: true } }, sale: { select: { createdAt: true } } },
       }),
       prisma.supplierPayment.findMany({
         where: { supplier: { companyId }, createdAt: range },
@@ -177,39 +178,27 @@ router.get(
         orderBy: { createdAt: "asc" },
         select: { id: true, userName: true, createdAt: true, sale: { select: { number: true, deliveryNumber: true } }, lines: { select: { quantity: true } } },
       }),
-      prisma.salePayment.findMany({
-        where: { companyId, sale: { type: "VENTE", status: "VALIDEE" }, createdAt: range },
-        select: { method: true, amount: true },
+    ]);
+
+    // Argent entré (cash remis) : ventes, crédits payés, avoirs déposés - avoirs rendus
+    const [cashDay, depositMoves] = await Promise.all([
+      computeCashDay(companyId, start, end),
+      prisma.customerDeposit.findMany({
+        where: { companyId, createdAt: range, type: { in: ["DEPOT", "REMBOURSEMENT"] } },
+        orderBy: { createdAt: "asc" },
+        include: { customer: { select: { name: true } } },
       }),
     ]);
+    // Règlements de crédit uniquement (un paiement fait au moment de la vente est déjà dans la vente)
+    const debtPayments = custPayments.filter((p) => p.method !== "AVOIR" && !(p.sale && Math.abs(p.createdAt.getTime() - p.sale.createdAt.getTime()) < 5000));
 
     const valid = sales.filter((s) => s.type === "VENTE" && s.status === "VALIDEE");
     const revenue = valid.reduce((s, x) => s + x.totalAmount, 0);
-
-    // Encaissements du jour par mode : paiements à la vente + dettes clients encaissées
-    // (anciennes ventes sans détail de paiement : un seul montant, classé en « Non détaillé »)
-    const cash = new Map<string, number>();
-    const addCash = (m: string, a: number) => cash.set(m, (cash.get(m) || 0) + a);
-    for (const p of salePayments) addCash(p.method, p.amount);
-    // Ancien format : ventes sans lignes de paiement mais avec un montant payé
-    const legacy = await prisma.sale.findMany({
-      where: { companyId, type: "VENTE", status: "VALIDEE", createdAt: range, salePayments: { none: {} }, paidAmount: { gt: 0 } },
-      select: { paymentMethod: true, paidAmount: true },
-    });
-    for (const l of legacy) addCash(l.paymentMethod, l.paidAmount);
-    const soldOnSale = [...cash.values()].reduce((a, b) => a + b, 0);
-    for (const p of custPayments) addCash(p.method, p.amount);
-    const debtCollected = custPayments.reduce((s, p) => s + p.amount, 0);
 
     const newCustomerDebt = valid.reduce((s, x) => s + Math.max(x.totalAmount - x.paidAmount, 0), 0);
     const purchasesTotal = purchases.reduce((s, p) => s + p.totalAmount, 0);
     const expensesTotal = expenses.reduce((s, e) => s + e.amount, 0);
     const supplierPaid = supPayments.reduce((s, p) => s + p.amount, 0);
-
-    // Espèces en caisse sur la journée : encaissé en espèces - dépenses - paiements fournisseurs en espèces
-    const cashIn = cash.get("ESPECES") || 0;
-    const cashOutSuppliers = supPayments.filter((p) => p.method === "ESPECES").reduce((s, p) => s + p.amount, 0);
-    const cashBalance = cashIn - expensesTotal - cashOutSuppliers;
 
     // Totaux par caissier
     const byUser = new Map<string, { count: number; total: number; unpaid: number }>();
@@ -228,17 +217,20 @@ router.get(
         revenue,
         cancelledCount: sales.filter((s) => s.type === "VENTE" && s.status !== "VALIDEE").length,
         quotesCount: sales.filter((s) => s.type === "DEVIS").length,
-        collectedOnSales: soldOnSale,
+        collectedOnSales: cashDay.totals.sales,
         newCustomerDebt,
-        debtCollected,
-        totalCollected: soldOnSale + debtCollected,
+        debtCollected: cashDay.totals.debts,
+        depositsIn: cashDay.totals.deposits,
+        depositsRefunded: cashDay.totals.refunds,
+        paidByAvoir: cashDay.avoirUsed,
+        totalCollected: cashDay.totals.total,
         purchases: purchasesTotal,
         supplierPaid,
         expenses: expensesTotal,
-        cashBalance,
+        cashBalance: cashDay.cash.expected,
         result: revenue - purchasesTotal - expensesTotal,
       },
-      collectedByMethod: [...cash.entries()].map(([method, total]) => ({ method, total })).sort((a, b) => b.total - a.total),
+      collectedByMethod: cashDay.byMethod.map((l) => ({ method: l.method, total: l.total })),
       byUser: [...byUser.entries()].map(([name, v]) => ({ name, ...v })).sort((a, b) => b.total - a.total),
       sales: sales.map((s) => ({
         id: s.id, number: s.number, deliveryNumber: s.deliveryNumber, type: s.type, status: s.status, time: s.createdAt,
@@ -252,7 +244,8 @@ router.get(
       })),
       purchases: purchases.map((p) => ({ id: p.id, number: p.number, time: p.createdAt, supplier: p.supplier?.name ?? null, total: p.totalAmount, paid: p.paidAmount })),
       expenses: expenses.map((e) => ({ id: e.id, time: e.createdAt, category: e.category, label: e.label, amount: e.amount })),
-      customerPayments: custPayments.map((p) => ({ id: p.id, time: p.createdAt, customer: p.customer?.name ?? null, amount: p.amount, method: p.method })),
+      deposits: depositMoves.map((d) => ({ id: d.id, time: d.createdAt, customer: d.customer?.name ?? null, type: d.type, amount: d.amount, method: d.method })),
+      customerPayments: debtPayments.map((p) => ({ id: p.id, time: p.createdAt, customer: p.customer?.name ?? null, amount: p.amount, method: p.method })),
       supplierPayments: supPayments.map((p) => ({ id: p.id, time: p.createdAt, supplier: p.supplier?.name ?? null, amount: p.amount, method: p.method })),
       deliveries: deliveries.map((d) => ({ id: d.id, time: d.createdAt, by: d.userName, saleNumber: d.sale.number, deliveryNumber: d.sale.deliveryNumber, lines: d.lines.length })),
     });
@@ -356,6 +349,41 @@ router.get(
       markups: round2(markups),
       belowMinimumCount: sales.filter((s) => s.priceApprovedBy).length,
       rows,
+    });
+  })
+);
+
+// ---------------------------------------------------------------------------------------------
+// AVOIRS : argent déposé d'avance par les clients (la boutique le doit encore en marchandises)
+// ---------------------------------------------------------------------------------------------
+router.get(
+  "/avoirs",
+  requireRole("PROPRIETAIRE", "GERANT", "COMPTABLE"),
+  asyncHandler(async (req, res) => {
+    const companyId = companyFilter(req);
+    const { from, to } = req.query as Record<string, string>;
+    const createdAt: any = {};
+    if (from) createdAt.gte = new Date(from);
+    if (to) createdAt.lt = new Date(to);
+    const [holders, moves] = await Promise.all([
+      prisma.customer.findMany({
+        where: { companyId, credit: { gt: 0.005 } },
+        orderBy: { credit: "desc" },
+        select: { id: true, name: true, phone: true, credit: true },
+      }),
+      prisma.customerDeposit.findMany({
+        where: { companyId, ...(from || to ? { createdAt } : {}) },
+        orderBy: { createdAt: "desc" },
+        take: 500,
+        include: { customer: { select: { name: true } } },
+      }),
+    ]);
+    const sum = (t: string) => Math.round(moves.filter((m) => m.type === t).reduce((s, m) => s + m.amount, 0) * 100) / 100;
+    res.json({
+      totalHeld: Math.round(holders.reduce((s, c) => s + c.credit, 0) * 100) / 100,
+      holders,
+      period: { deposits: sum("DEPOT"), used: sum("UTILISATION"), refunded: sum("REMBOURSEMENT"), returned: sum("ANNULATION") },
+      moves: moves.map((m) => ({ id: m.id, time: m.createdAt, customer: m.customer?.name ?? null, type: m.type, amount: m.amount, method: m.method, note: m.note, by: m.userName })),
     });
   })
 );

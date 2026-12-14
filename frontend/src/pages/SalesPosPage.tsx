@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Search, ShoppingCart, UserPlus, Printer, X, BookOpen, HandCoins } from "lucide-react";
+import { Search, ShoppingCart, UserPlus, Printer, X, BookOpen, HandCoins, PiggyBank, Wallet, Calculator } from "lucide-react";
 import { api } from "@/lib/api";
 import { searchProducts } from "@/lib/productSearch";
 import { useAuthStore } from "@/store/authStore";
@@ -15,6 +15,8 @@ import { PaperSizeSelect } from "@/components/common/PaperSizeSelect";
 import { printDeliveryNote, printPickupSlip, printSaleBundle, printSaleDocument } from "@/lib/printDocument";
 import { PosCreditsTab } from "@/components/pos/PosCreditsTab";
 import { PosCatalogTab } from "@/components/pos/PosCatalogTab";
+import { PosAvoirsTab } from "@/components/pos/PosAvoirsTab";
+import { PosCashTab, PosClosingTab } from "@/components/pos/PosCashTabs";
 import toast from "react-hot-toast";
 import type { Product, Store, Customer, Sale, Company } from "@/types";
 
@@ -28,10 +30,13 @@ export const TIER_LABELS: Record<PriceTier, string> = {
 };
 
 // Onglets de la caisse et à quoi ils servent
-type PosTab = "vente" | "credits" | "catalogue";
+type PosTab = "vente" | "credits" | "avoirs" | "cash" | "arret" | "catalogue";
 const TABS: { key: PosTab; label: string; icon: typeof ShoppingCart; help: string }[] = [
   { key: "vente", label: "Vente", icon: ShoppingCart, help: "Encaisser un client : articles, rabais, paiement en espèces ou mobile money, crédit." },
   { key: "credits", label: "Crédits", icon: HandCoins, help: "Encaisser les dettes des clients et suivre qui doit combien." },
+  { key: "avoirs", label: "Avoirs", icon: PiggyBank, help: "Argent déposé d'avance par un client : il s'ajoute à son avoir, et il choisit ses articles plus tard." },
+  { key: "cash", label: "Cash remis", icon: Wallet, help: "Tout l'argent entré dans la caisse aujourd'hui : ventes, crédits payés et avoirs déposés." },
+  { key: "arret", label: "Arrêt de compte", icon: Calculator, help: "Compter les billets en fin de journée, comparer avec la caisse, enregistrer et imprimer l'arrêt." },
   { key: "catalogue", label: "Catalogue", icon: BookOpen, help: "Consulter les prix de chaque article et l'ajouter à la vente en un clic." },
 ];
 
@@ -172,6 +177,8 @@ export default function SalesPosPage() {
   const [acceptedText, setAcceptedText] = useState("");
   const [cashText, setCashText] = useState("");
   const [momoText, setMomoText] = useState("");
+  // Payer avec l'avoir du client (argent déposé d'avance)
+  const [useAvoir, setUseAvoir] = useState(false);
   const [tenderedText, setTenderedText] = useState("");
   const [note, setNote] = useState("");
   // Identité du client à crédit quand aucun client n'est sélectionné (créé à la validation)
@@ -241,6 +248,16 @@ export default function SalesPosPage() {
     toast.success(`${product.name} ajouté à la vente`);
   }
 
+  // Depuis l'onglet Avoirs : le client choisit ses articles, payés avec son avoir
+  function applyCustomerAvoir(customer: Customer) {
+    setCustomerId(customer.id);
+    setUseAvoir(true);
+    setSaleType("VENTE");
+    setTab("vente");
+    toast.success(`Choisissez les articles de ${customer.name} : ils seront payés avec son avoir.`);
+    setTimeout(() => searchRef.current?.focus(), 50);
+  }
+
   function patchLine(key: string, patch: Partial<CartLine>) {
     setCart((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)));
   }
@@ -305,34 +322,40 @@ export default function SalesPosPage() {
   const canSellBelowMinimum = role === "PROPRIETAIRE" || role === "GERANT" || role === "SUPER_ADMIN";
   const needsApproval = belowMinimum && !canSellBelowMinimum;
 
-  // Paiement : espèces + mobile money ; le reste est à crédit
+  // Avoir du client : utilisé en premier, jusqu'au net à payer
+  const selectedCustomer = customers?.find((c) => c.id === customerId);
+  const availableAvoir = selectedCustomer?.credit ?? 0;
+  const avoirUsed = saleType === "VENTE" && useAvoir && availableAvoir > 0.005 ? round2(Math.min(availableAvoir, total)) : 0;
+
+  // Paiement : avoir + espèces + mobile money ; le reste est à crédit
   const cash = parseNum(cashText);
   const momo = parseNum(momoText);
   const tendered = parseNum(tenderedText);
   const hasInvalidAmount = [cash, momo, tendered].some((v) => v !== null && !Number.isFinite(v));
   const cashNum = cash !== null && Number.isFinite(cash) ? cash : 0;
   const momoNum = momo !== null && Number.isFinite(momo) ? momo : 0;
-  const paidSum = round2(cashNum + momoNum);
+  const paidSum = round2(avoirUsed + cashNum + momoNum);
   const remaining = round2(total - paidSum);
   const overpaid = paidSum > total + 0.0001;
   const tenderedNum = tendered !== null && Number.isFinite(tendered) ? tendered : 0;
   const change = tenderedNum > 0 ? round2(tenderedNum - cashNum) : 0;
   const tenderedShort = tenderedNum > 0 && tenderedNum < cashNum - 0.001;
   function payAll(mode: "CASH" | "MOMO" | "CREDIT") {
-    setCashText(mode === "CASH" ? numText(total) : "");
-    setMomoText(mode === "MOMO" ? numText(total) : "");
+    const due = round2(Math.max(total - avoirUsed, 0));
+    setCashText(mode === "CASH" && due > 0 ? numText(due) : "");
+    setMomoText(mode === "MOMO" && due > 0 ? numText(due) : "");
     if (mode !== "CASH") setTenderedText("");
   }
 
   // Reste à crédit -> client identifié (nom + téléphone) obligatoire.
   const isDebt = saleType === "VENTE" && remaining > 0.0001;
-  const selectedCustomer = customers?.find((c) => c.id === customerId);
   const existingNeedsPhone = !!selectedCustomer && !selectedCustomer.phone?.trim();
   const debtIdentityMissing = isDebt && (customerId ? existingNeedsPhone && !debtPhone.trim() : !debtName.trim() || !debtPhone.trim());
 
   function resetSale() {
     setCart([]);
     setCustomerId("");
+    setUseAvoir(false);
     setCashText("");
     setMomoText("");
     setTenderedText("");
@@ -368,6 +391,7 @@ export default function SalesPosPage() {
         saleType === "DEVIS"
           ? []
           : [
+              { method: "AVOIR", amount: avoirUsed },
               { method: "ESPECES", amount: cashNum },
               { method: "MOBILE_MONEY", amount: momoNum },
             ].filter((p) => p.amount > 0);
@@ -460,6 +484,9 @@ export default function SalesPosPage() {
       </div>
 
       {tab === "credits" && <PosCreditsTab />}
+      {tab === "avoirs" && <PosAvoirsTab onUse={applyCustomerAvoir} />}
+      {tab === "cash" && <PosCashTab />}
+      {tab === "arret" && <PosClosingTab />}
       {tab === "catalogue" && <PosCatalogTab products={products ?? []} priceLevel={priceLevel} onAdd={addFromCatalog} />}
 
       <div className={"grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] " + (tab === "vente" ? "" : "hidden")}>
@@ -486,7 +513,13 @@ export default function SalesPosPage() {
               <div>
                 <Label>Client</Label>
                 <div className="flex gap-1.5">
-                  <Select value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
+                  <Select
+                    value={customerId}
+                    onChange={(e) => {
+                      setCustomerId(e.target.value);
+                      setUseAvoir((customers?.find((c) => c.id === e.target.value)?.credit ?? 0) > 0.005);
+                    }}
+                  >
                     <option value="">Client comptant</option>
                     {customers?.map((c) => (
                       <option key={c.id} value={c.id}>
@@ -770,6 +803,29 @@ export default function SalesPosPage() {
 
             {saleType === "VENTE" && (
               <>
+                {availableAvoir > 0.005 && (
+                  <div className="rounded-md border border-success/40 bg-success/10 p-2 text-sm">
+                    <label className="flex items-center gap-2 font-medium">
+                      <input type="checkbox" checked={useAvoir} onChange={(e) => setUseAvoir(e.target.checked)} className="h-4 w-4" />
+                      Payer avec l'avoir de {selectedCustomer?.name} ({formatCurrency(availableAvoir, currency)})
+                    </label>
+                    {useAvoir && cart.length > 0 && (
+                      <div className="mt-1 space-y-0.5 tabular-nums">
+                        <div className="flex justify-between">
+                          <span>Payé par l'avoir</span>
+                          <span className="font-semibold text-success">{formatCurrency(avoirUsed, currency)}</span>
+                        </div>
+                        <div className="flex justify-between text-xs text-muted-foreground">
+                          <span>Avoir restant après la vente</span>
+                          <span>{formatCurrency(round2(availableAvoir - avoirUsed), currency)}</span>
+                        </div>
+                        {total - avoirUsed > 0.005 && (
+                          <p className="text-xs font-medium text-warning">Reste à payer : {formatCurrency(round2(total - avoirUsed), currency)} (espèces, mobile money ou crédit)</p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div>
                     <Label>Espèces</Label>

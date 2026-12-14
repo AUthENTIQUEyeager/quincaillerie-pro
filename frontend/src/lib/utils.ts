@@ -89,6 +89,7 @@ export const PAYMENT_LABELS: Record<string, string> = {
   CARTE: "Carte",
   VIREMENT: "Virement",
   MIXTE: "Mixte",
+  AVOIR: "Avoir",
 };
 
 export function paymentLabel(method: string): string {

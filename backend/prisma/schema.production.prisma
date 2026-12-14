@@ -357,10 +357,12 @@ model Customer {
   address   String?
   discount  Float    @default(0) // remise par défaut en %
   balance   Float    @default(0) // dette du client (positif = client doit)
+  credit    Float    @default(0) // avoir du client : argent déposé d'avance, à dépenser plus tard
   createdAt DateTime @default(now())
 
   sales    Sale[]
   payments CustomerPayment[]
+  deposits CustomerDeposit[]
   orders   Order[]
 }
 
@@ -458,6 +460,44 @@ model CustomerPayment {
   amount     Float
   method     String   @default("ESPECES")
   createdAt  DateTime @default(now())
+}
+
+// Mouvements de l'avoir d'un client
+model CustomerDeposit {
+  id         String   @id @default(cuid())
+  companyId  String
+  customerId String
+  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  type       String   // DEPOT (argent reçu), UTILISATION (payé une vente), REMBOURSEMENT (rendu au client), ANNULATION (vente annulée : avoir rendu)
+  amount     Float    // toujours positif
+  method     String?  // mode de l'argent reçu ou rendu (DEPOT / REMBOURSEMENT)
+  saleId     String?
+  note       String?
+  userName   String?
+  createdAt  DateTime @default(now())
+
+  @@index([companyId, createdAt])
+  @@index([customerId])
+}
+
+// Arrêt de compte : comptage de la caisse en fin de journée (billets, mobile money, etc.)
+model CashClosing {
+  id            String   @id @default(cuid())
+  companyId     String
+  dayStart      DateTime // début de la journée arrêtée
+  dayEnd        DateTime
+  userId        String
+  userName      String
+  counts        String   // JSON : nombre de billets / pièces par valeur
+  countedCash   Float    // espèces comptées
+  expectedCash  Float    // espèces attendues en caisse
+  difference    Float    // compté - attendu (négatif = manque)
+  totalCollected Float   // cash remis : total de l'argent entré ce jour, tous modes
+  details       String   // JSON : détail par mode et par origine (ventes, crédits, avoirs)
+  note          String?
+  createdAt     DateTime @default(now())
+
+  @@index([companyId, dayStart])
 }
 
 // ---------------- ACHATS ----------------
