@@ -29,6 +29,8 @@ const saleItemSchema = z.object({
   // Tôles vendues à la longueur : longueur d'une feuille en mètres (quantity = nombre de feuilles,
   // unitPrice = prix d'UNE feuille = prix au mètre x longueur).
   pieceLength: z.number().positive().max(100).optional().nullable(),
+  // Couleur demandée (tôles), facultative
+  color: z.string().trim().max(40).optional().nullable(),
   unitPrice: z.number().min(0),
   discount: z.number().min(0).default(0),
 });
@@ -292,6 +294,7 @@ router.post(
               unit: it.unit,
               unitFactor: it.unitFactor,
               pieceLength: it.pieceLength,
+              color: it.color || null,
               unitPrice: it.unitPrice,
               discount: it.discount,
               priceDiscount: Math.max(0, Math.round((it.normalUnitPrice - it.unitPrice) * it.quantity * 100) / 100),

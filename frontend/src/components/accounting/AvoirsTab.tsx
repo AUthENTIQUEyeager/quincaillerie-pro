@@ -8,7 +8,7 @@ import { Input, Label } from "@/components/ui/input";
 import { Card, CardContent } from "@/components/ui/card";
 import { EmptyState } from "@/components/common/EmptyState";
 import { formatCurrency, formatDate, formatDateTime, paymentLabel } from "@/lib/utils";
-import { MOVE_LABELS, printClosing, todayLocal, type CashClosing } from "@/lib/cash";
+import { MOVE_LABELS, closingView, printClosing, todayLocal, type CashClosing } from "@/lib/cash";
 import type { Company } from "@/types";
 
 interface AvoirsData {
@@ -150,8 +150,8 @@ export function ClosingsTab() {
                     <th className="px-4 py-3 font-medium">Journée</th>
                     <th className="px-3 py-3 font-medium">Fait par</th>
                     <th className="px-3 py-3 text-right font-medium">Cash remis</th>
-                    <th className="px-3 py-3 text-right font-medium">Espèces attendues</th>
-                    <th className="px-3 py-3 text-right font-medium">Espèces comptées</th>
+                    <th className="px-3 py-3 text-right font-medium">À remettre</th>
+                    <th className="px-3 py-3 text-right font-medium">Remis au patron</th>
                     <th className="px-3 py-3 text-right font-medium">Écart</th>
                     <th className="px-4 py-3" />
                   </tr>
@@ -171,7 +171,10 @@ export function ClosingsTab() {
                         {Math.abs(c.difference) < 0.005 ? "juste" : `${c.difference < 0 ? "−" : "+"}${money(Math.abs(c.difference))}`}
                       </td>
                       <td className="px-4 py-3 text-right">
-                        <Button size="sm" variant="outline" onClick={() => company && printClosing(company, c)}>
+                        <Button size="sm" variant="outline" onClick={() => {
+                            const v = closingView(c);
+                            if (company && v) printClosing(company, v);
+                          }}>
                           <Printer className="h-3.5 w-3.5" />
                           Imprimer
                         </Button>

@@ -17,6 +17,10 @@ function saleRebate(sale: Sale): { normal: number; rebate: number } {
   const normal = sale.items.reduce((sum, it) => sum + it.quantity * it.unitPrice + (it.priceDiscount ?? 0), 0);
   return { normal, rebate: Math.round((normal - sale.totalAmount) * 100) / 100 };
 }
+// Nom de l'article sur les documents, avec la couleur demandée (tôles)
+function itemName(it: SaleItem): string {
+  return `${it.product?.name ?? it.productId}${it.color ? ` — ${it.color}` : ""}`;
+}
 // Cellule « Prix unitaire » : prix au mètre pour les tôles
 function priceCell(it: SaleItem, money: (n: number) => string): string {
   const { price, per } = itemShownPrice(it);
@@ -117,7 +121,7 @@ export function buildProformaHtml(sale: Sale, company: Company): string {
       (it, i) => `
       <tr>
         <td class="c">${i + 1}</td>
-        <td>${esc(it.product?.name ?? it.productId)}</td>
+        <td>${esc(itemName(it))}</td>
         <td class="r">${qtyCell(it)}</td>
         <td class="r">${priceCell(it, money)}</td>
         <td class="r">${itemRebate(it) > 0.005 ? money(itemRebate(it)) : "—"}</td>
@@ -197,7 +201,7 @@ export function buildReceiptHtml(sale: Sale, company: Company): string {
     .map(
       (it) => `
       <div class="item">
-        <div>${esc(it.product?.name ?? it.productId)}</div>
+        <div>${esc(itemName(it))}</div>
         <div class="row"><span>${
           isLengthLine(it)
             ? `${esc(sheetsText(it.quantity, it.pieceLength!))} = ${esc(formatQty(it.quantity * it.pieceLength!))} m x ${money(itemShownPrice(it).price)}/m`
@@ -334,15 +338,25 @@ function deliveryNoteParts(sale: Sale, company: Company, paper: PaperSize): Part
   const d = new Date(sale.createdAt);
   const two = (n: number) => String(n).padStart(2, "0");
 
-  const rows = sale.items.map(
-    (it) => `
+  // Lignes au prix normal ; tous les rabais sont regroupés en bas (total des rabais, net à payer).
+  // Tôle : « Tôle bac A1 — rouge — 14 x 4,5 m » dans la désignation, total en mètres dans la quantité.
+  const rows = sale.items.map((it) => {
+    const normalLine = it.quantity * it.unitPrice + (it.priceDiscount ?? 0);
+    const tole = isLengthLine(it);
+    const designation = tole ? `${itemName(it)} — ${formatQty(it.quantity)} x ${formatQty(it.pieceLength!)} m` : itemName(it);
+    const qty = tole ? `${formatQty(it.quantity * it.pieceLength!)} m` : `${formatQty(it.quantity)}${itemUnit(it) ? ` ${itemUnit(it)}` : ""}`;
+    const unit = tole ? `${money(normalLine / (it.quantity * it.pieceLength!))}<span class="muted">/m</span>` : money(normalLine / it.quantity);
+    return `
       <tr>
-        <td>${esc(it.product?.name ?? it.productId)}${itemRebate(it) > 0.005 ? `<div style="font-size:10px">Rabais : - ${money(itemRebate(it))}</div>` : ""}</td>
-        <td class="r">${qtyCell(it)}</td>
-        <td class="r">${priceCell(it, money)}</td>
-        <td class="r b">${money(it.total)}</td>
-      </tr>`
-  );
+        <td>${esc(designation)}</td>
+        <td class="r">${esc(qty)}</td>
+        <td class="r">${unit}</td>
+        <td class="r b">${money(normalLine)}</td>
+      </tr>`;
+  });
+  const grossTotal = sale.items.reduce((s, it) => s + it.quantity * it.unitPrice + (it.priceDiscount ?? 0), 0);
+  const rebates = sale.items.reduce((s, it) => s + itemRebate(it), 0) + Math.max(sale.discount, 0);
+  const surcharge = Math.max(-sale.discount, 0);
   while (rows.length < BL_MIN_ROWS[paper]) rows.push(`<tr class="empty"><td>&nbsp;</td><td></td><td></td><td></td></tr>`);
 
   const remaining = sale.totalAmount - sale.paidAmount;
@@ -379,6 +393,10 @@ function deliveryNoteParts(sale: Sale, company: Company, paper: PaperSize): Part
   .bl-table .r { text-align: right; white-space: nowrap; }
   .bl-table .b { font-weight: 700; }
   .bl-table .muted { color: #555; }
+  .bl-sub { display: flex; border: 2px solid #111; border-top: 0; }
+  .bl-sub div { padding: 6px 14px; font-size: 13px; font-weight: 700; }
+  .bl-sub .label { width: 30%; border-right: 2px solid #111; }
+  .bl-sub .value { flex: 1; text-align: right; }
   .bl-total { display: flex; border: 2px solid #111; border-radius: 0 0 14px 14px; margin-top: -1px; }
   .bl-total div { padding: 9px 14px; font-size: 16px; font-weight: 800; }
   .bl-total .label { width: 30%; border-right: 2px solid #111; }
@@ -415,10 +433,15 @@ function deliveryNoteParts(sale: Sale, company: Company, paper: PaperSize): Part
     <thead><tr><th>DESIGNATIONS</th><th style="width:20%">QUANT</th><th style="width:20%">P. UNIT</th><th style="width:22%">P. TOTAL</th></tr></thead>
     <tbody>${rows.join("")}</tbody>
   </table>
-  ${sale.discount > 0.005 ? `<div class="bl-pay">Rabais sur le total : - ${money(sale.discount)}</div>` : sale.discount < -0.005 ? `<div class="bl-pay">Majoration : + ${money(-sale.discount)}</div>` : ""}
-  ${saleRebate(sale).rebate > 0.005 ? `<div class="bl-pay">Prix normal : ${money(saleRebate(sale).normal)} — <b>Rabais accordé : - ${money(saleRebate(sale).rebate)}</b></div>` : ""}
+  ${
+    rebates > 0.005 || surcharge > 0.005
+      ? `<div class="bl-sub"><div class="label">TOTAL</div><div class="value">${money(grossTotal)}</div></div>
+  ${rebates > 0.005 ? `<div class="bl-sub"><div class="label">TOTAL DES RABAIS</div><div class="value">- ${money(rebates)}</div></div>` : ""}
+  ${surcharge > 0.005 ? `<div class="bl-sub"><div class="label">MAJORATION</div><div class="value">+ ${money(surcharge)}</div></div>` : ""}`
+      : ""
+  }
+  <div class="bl-total"><div class="label">NET À PAYER</div><div class="value">${money(sale.totalAmount)}</div></div>
   ${sale.note ? `<div class="bl-pay">Observation : ${esc(sale.note)}</div>` : ""}
-  <div class="bl-total"><div class="label">TOTAL</div><div class="value">${money(sale.totalAmount)}</div></div>
   ${remaining > 0.0001 ? `<div class="bl-pay">Payé : ${money(sale.paidAmount)} — <b>Reste à payer : ${money(remaining)}</b></div>` : ""}
   <div class="bl-footer">${company.receiptFooter ? multiline(company.receiptFooter) : "Merci de votre confiance"}</div>`;
 
@@ -433,7 +456,7 @@ function pickupSlipParts(sale: Sale, company: Company, code: string): Parts {
     .map(
       (it) => `
       <tr>
-        <td>${esc(it.product?.name ?? it.productId)}</td>
+        <td>${esc(itemName(it))}</td>
         <td class="r b">${isLengthLine(it) ? esc(sheetsText(it.quantity, it.pieceLength!)) : `${esc(formatQty(it.quantity))} ${esc(itemUnit(it))}`}</td>
       </tr>`
     )
