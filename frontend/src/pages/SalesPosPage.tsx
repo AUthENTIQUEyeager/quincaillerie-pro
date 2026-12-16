@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Search, ShoppingCart, UserPlus, Printer, X, BookOpen, HandCoins, PiggyBank, Wallet, Calculator } from "lucide-react";
+import { Search, ShoppingCart, UserPlus, Printer, Plus, X, BookOpen, HandCoins, PiggyBank, Wallet, Calculator } from "lucide-react";
 import { api } from "@/lib/api";
 import { searchProducts } from "@/lib/productSearch";
 import { useAuthStore } from "@/store/authStore";
@@ -36,7 +36,7 @@ const TABS: { key: PosTab; label: string; icon: typeof ShoppingCart; help: strin
   { key: "credits", label: "Crédits", icon: HandCoins, help: "Encaisser les dettes des clients et suivre qui doit combien." },
   { key: "avoirs", label: "Avoirs", icon: PiggyBank, help: "Argent déposé d'avance par un client : il s'ajoute à son avoir, et il choisit ses articles plus tard." },
   { key: "cash", label: "Cash remis", icon: Wallet, help: "Tout l'argent entré dans la caisse aujourd'hui : ventes, crédits payés et avoirs déposés." },
-  { key: "arret", label: "Arrêt de compte", icon: Calculator, help: "Compter les billets en fin de journée, comparer avec la caisse, enregistrer et imprimer l'arrêt." },
+  { key: "arret", label: "Arrêt de compte", icon: Calculator, help: "Fin de journée : montant à remettre au patron, montant remis et écart ; clôturer, copier ou imprimer l'arrêt." },
   { key: "catalogue", label: "Catalogue", icon: BookOpen, help: "Consulter les prix de chaque article et l'ajouter à la vente en un clic." },
 ];
 
@@ -49,6 +49,7 @@ interface CartLine {
   // Dans ce cas le prix unitaire est le prix AU MÈTRE.
   length: string | null;
   price: string; // prix unitaire saisi (modifiable à la main)
+  color?: string; // couleur demandée (tôles), facultative
 }
 
 // Prix d'une unité alternative : prix saisi sur la fiche produit, sinon prix de base x équivalence.
@@ -270,6 +271,16 @@ export default function SalesPosPage() {
     setPriceLevel(tier);
     setCart((prev) => prev.map((l) => ({ ...l, price: numText(priceForTier(l.product, tier, l.unit !== null)) })));
   }
+  // Tôle : nouvelle longueur du même article, juste sous la ligne (même prix au mètre, même couleur)
+  function addLength(key: string) {
+    setCart((prev) => {
+      const i = prev.findIndex((l) => l.key === key);
+      if (i < 0) return prev;
+      const src = prev[i];
+      const copy: CartLine = { key: newKey(), product: src.product, unit: null, qty: "1", length: "", price: src.price, color: src.color };
+      return [...prev.slice(0, i + 1), copy, ...prev.slice(i + 1)];
+    });
+  }
   function removeLine(key: string) {
     setCart((prev) => prev.filter((l) => l.key !== key));
   }
@@ -402,7 +413,7 @@ export default function SalesPosPage() {
         items: cart.map((l) =>
           l.length !== null
             ? // Tôle : quantité = feuilles, prix envoyé = prix d'UNE feuille (prix au mètre x longueur)
-              { productId: l.product.id, quantity: qtyOf(l), pieceLength: lengthOf(l), unitPrice: priceOf(l) * lengthOf(l), discount: 0 }
+              { productId: l.product.id, quantity: qtyOf(l), pieceLength: lengthOf(l), unitPrice: priceOf(l) * lengthOf(l), discount: 0, color: l.color?.trim() || null }
             : { productId: l.product.id, quantity: qtyOf(l), unit: l.unit, unitPrice: priceOf(l), discount: 0 }
         ),
         discount: adjustment,
@@ -652,8 +663,8 @@ export default function SalesPosPage() {
                             </Select>
                           )}
                           {l.length !== null && (
-                            <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
-                              <span>{qtyOf(l) > 1 ? "feuilles" : "feuille"} de</span>
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                              <span className="whitespace-nowrap">{qtyOf(l) > 1 ? "feuilles" : "feuille"} de</span>
                               <Input
                                 type="text"
                                 inputMode="decimal"
@@ -665,7 +676,31 @@ export default function SalesPosPage() {
                                 autoFocus={l.length === ""}
                                 className="h-7 w-16 px-1 text-center text-sm tabular-nums"
                               />
-                              <span>m{lengthOf(l) > 0 ? ` = ${formatQty(metersOf(l))} m` : ""}</span>
+                              <span className="whitespace-nowrap">m{lengthOf(l) > 0 ? ` = ${formatQty(metersOf(l))} m` : ""}</span>
+                            </div>
+                          )}
+                          {l.length !== null && (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                              <Input
+                                type="text"
+                                value={l.color ?? ""}
+                                onChange={(e) => patchLine(l.key, { color: e.target.value })}
+                                placeholder="Couleur (facultatif)"
+                                aria-label="Couleur de la tôle"
+                                maxLength={40}
+                                className="h-7 w-32 px-2 text-xs"
+                              />
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="h-7 px-2 text-xs"
+                                onClick={() => addLength(l.key)}
+                                title="Ajouter une autre longueur de la même tôle"
+                              >
+                                <Plus className="h-3.5 w-3.5" />
+                                Longueur
+                              </Button>
                             </div>
                           )}
                           {rebate > 0.005 && (

@@ -124,6 +124,7 @@ export interface SaleItem {
   unit?: string | null; // unité de vente (null = unité de base du produit)
   unitFactor?: number;
   pieceLength?: number | null; // tôles : longueur d'une feuille (m) ; quantity = nb de feuilles
+  color?: string | null; // couleur demandée (tôles)
   unitPrice: number;
   discount: number;
   priceDiscount?: number; // rabais de tarif (écart avec le prix de vente normal)

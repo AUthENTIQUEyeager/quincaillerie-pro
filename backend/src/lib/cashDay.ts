@@ -23,6 +23,10 @@ export interface CashDay {
   totals: Omit<CashLine, "method">;
   avoirUsed: number; // ventes payées avec un avoir (pour information)
   salesCount: number;
+  // Ventes à crédit du jour (non encaissées) : pour information
+  creditSales: number;
+  // Montant à remettre au patron : tout l'argent entré - dépenses - fournisseurs payés en espèces
+  toRemit: number;
   // Espèces : ce qui doit physiquement se trouver dans la caisse
   cash: { received: number; expenses: number; supplierPaid: number; refunds: number; expected: number };
 }
@@ -35,7 +39,7 @@ const SAME_TX_MS = 5000;
 
 export async function computeCashDay(companyId: string, start: Date, end: Date): Promise<CashDay> {
   const range = { gte: start, lt: end };
-  const [salePayments, legacy, custPayments, deposits, expenses, supPayments, salesCount] = await Promise.all([
+  const [salePayments, legacy, custPayments, deposits, expenses, supPayments, daySales] = await Promise.all([
     prisma.salePayment.findMany({
       where: { companyId, sale: { type: "VENTE", status: "VALIDEE" }, createdAt: range },
       select: { method: true, amount: true },
@@ -52,7 +56,7 @@ export async function computeCashDay(companyId: string, start: Date, end: Date):
     prisma.customerDeposit.findMany({ where: { companyId, createdAt: range }, select: { type: true, amount: true, method: true } }),
     prisma.expense.aggregate({ where: { companyId, createdAt: range }, _sum: { amount: true } }),
     prisma.supplierPayment.findMany({ where: { supplier: { companyId }, createdAt: range, method: "ESPECES" }, select: { amount: true } }),
-    prisma.sale.count({ where: { companyId, type: "VENTE", status: "VALIDEE", createdAt: range } }),
+    prisma.sale.findMany({ where: { companyId, type: "VENTE", status: "VALIDEE", createdAt: range }, select: { totalAmount: true, paidAmount: true } }),
   ]);
 
   const lines = new Map<string, CashLine>();
@@ -105,7 +109,9 @@ export async function computeCashDay(companyId: string, start: Date, end: Date):
     byMethod,
     totals,
     avoirUsed: r2(avoirUsed),
-    salesCount,
+    salesCount: daySales.length,
+    creditSales: r2(daySales.reduce((s, x) => s + Math.max(x.totalAmount - x.paidAmount, 0), 0)),
+    toRemit: r2(totals.total - expensesTotal - supplierPaid),
     cash: { received, expenses: expensesTotal, supplierPaid, refunds: r2(cashRefunds), expected: r2(received - expensesTotal - supplierPaid - cashRefunds) },
   };
 }

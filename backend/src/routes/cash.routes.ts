@@ -35,7 +35,10 @@ router.get(
 const closingSchema = z.object({
   from: z.string(),
   to: z.string(),
-  counts: z.record(z.string(), z.number().int().min(0).max(100000)),
+  // Montant remis au patron (tous modes). Facultatif si les billets ont été comptés.
+  remitted: z.number().min(0).max(1e12).optional().nullable(),
+  // Comptage des billets et pièces (facultatif)
+  counts: z.record(z.string(), z.number().int().min(0).max(100000)).default({}),
   note: z.string().trim().max(500).optional().nullable(),
 });
 
@@ -53,7 +56,11 @@ router.post(
     const companyId = req.auth!.companyId!;
     // Les montants attendus sont recalculés ici : le navigateur ne fait qu'envoyer le comptage.
     const day = await computeCashDay(companyId, range.start, range.end);
-    const countedCash = Object.entries(counts).reduce((s, [k, n]) => s + DENOMINATIONS[k] * n, 0);
+    const billets = Object.entries(counts).reduce((s, [k, n]) => s + DENOMINATIONS[k] * n, 0);
+    if (data.remitted == null && !Object.keys(counts).length) throw new AppError("Saisissez le montant remis au patron.", 400);
+    // Montant remis : saisi, sinon billets comptés + sommes reçues hors espèces (mobile money...)
+    const nonCash = day.byMethod.filter((l) => l.method !== "ESPECES").reduce((s, l) => s + l.total, 0);
+    const countedCash = Math.round((data.remitted ?? billets + nonCash) * 100) / 100;
     const me = await prisma.user.findUnique({ where: { id: req.auth!.userId }, select: { name: true } });
     const closing = await prisma.cashClosing.create({
       data: {
@@ -64,8 +71,9 @@ router.post(
         userName: me?.name ?? "—",
         counts: JSON.stringify(counts),
         countedCash,
-        expectedCash: day.cash.expected,
-        difference: Math.round((countedCash - day.cash.expected) * 100) / 100,
+        // Arrêt « remise au patron » : attendu = montant à remettre, compté = montant remis
+        expectedCash: day.toRemit,
+        difference: Math.round((countedCash - day.toRemit) * 100) / 100,
         totalCollected: day.totals.total,
         details: JSON.stringify(day),
         note: data.note || null,

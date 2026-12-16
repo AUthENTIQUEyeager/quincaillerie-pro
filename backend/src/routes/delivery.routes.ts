@@ -45,7 +45,8 @@ function toSlip(sale: any) {
   const items = sale.items.map((it: any) => ({
     id: it.id as string,
     productId: it.productId as string,
-    productName: (it.product?.name ?? it.productId) as string,
+    // La couleur demandée (tôles) fait partie de ce que le magasinier doit remettre
+    productName: `${it.product?.name ?? it.productId}${it.color ? ` — ${it.color}` : ""}` as string,
     sku: (it.product?.sku ?? null) as string | null,
     unit: (it.unit || it.product?.unit || "") as string,
     // Tôles : on remet des feuilles entières de cette longueur (m)
@@ -280,7 +281,7 @@ router.get(
         remainingLines: s.items
           .map((it) => ({
             id: it.id,
-            productName: it.product.name,
+            productName: `${it.product.name}${it.color ? ` — ${it.color}` : ""}`,
             unit: it.unit || it.product.unit,
             pieceLength: it.pieceLength,
             remaining: Math.max(round3(it.quantity - it.deliveredQty), 0),

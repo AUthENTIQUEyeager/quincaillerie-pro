@@ -17,6 +17,8 @@ export interface CashDay {
   totals: Omit<CashLine, "method">;
   avoirUsed: number;
   salesCount: number;
+  creditSales?: number;
+  toRemit?: number;
   cash: { received: number; expenses: number; supplierPaid: number; refunds: number; expected: number };
 }
 export interface CashClosing {
@@ -133,50 +135,96 @@ export function printDepositReceipt(
   );
 }
 
-/** Arrêt de compte imprimé : comptage des billets, espèces attendues, écart, autres modes. */
-export function printClosing(company: Company, c: CashClosing) {
+// ------------------------------ Arrêt de caisse (remise au patron) ------------------------------
+
+export interface ClosingView {
+  day: string | Date; // journée arrêtée
+  data: CashDay;
+  remitted: number | null; // montant remis au patron
+  counts?: Record<string, number>;
+  note?: string | null;
+  userName?: string | null;
+  createdAt?: string | null;
+}
+
+/** Montant à remettre (anciens arrêts : recalculé à partir du détail). */
+export function toRemitOf(d: CashDay): number {
+  return d.toRemit ?? Math.round((d.totals.total - d.cash.expenses - d.cash.supplierPaid) * 100) / 100;
+}
+
+/** Les lignes de l'arrêt, dans l'ordre : [libellé, montant, style] */
+export function closingLines(d: CashDay): { label: string; amount: number; kind: "main" | "sub" | "plus" | "minus" | "total" }[] {
+  const lines: { label: string; amount: number; kind: "main" | "sub" | "plus" | "minus" | "total" }[] = [{ label: "Ventes encaissées", amount: d.totals.sales, kind: "main" }];
+  const esp = d.byMethod.find((l) => l.method === "ESPECES");
+  lines.push({ label: "dont espèces", amount: esp?.sales ?? 0, kind: "sub" });
+  const others = d.byMethod.filter((l) => l.method !== "ESPECES");
+  if (!others.length) lines.push({ label: "dont mobile money", amount: 0, kind: "sub" });
+  for (const l of others) lines.push({ label: `dont ${paymentLabel(l.method).toLowerCase()}`, amount: l.sales, kind: "sub" });
+  lines.push({ label: "+ Crédits payés", amount: d.totals.debts, kind: "plus" });
+  lines.push({ label: "+ Avoirs déposés", amount: d.totals.deposits, kind: "plus" });
+  if (d.totals.refunds > 0) lines.push({ label: "− Avoirs rendus", amount: d.totals.refunds, kind: "minus" });
+  lines.push({ label: "− Dépenses", amount: d.cash.expenses, kind: "minus" });
+  if (d.cash.supplierPaid > 0) lines.push({ label: "− Fournisseurs payés en espèces", amount: d.cash.supplierPaid, kind: "minus" });
+  lines.push({ label: "MONTANT À REMETTRE", amount: toRemitOf(d), kind: "total" });
+  return lines;
+}
+
+/** Texte de l'arrêt, à coller dans un message au patron. */
+export function closingText(company: Company, v: ClosingView): string {
+  const money = (n: number) => formatCurrency(n, company.currency || "XOF");
+  const toRemit = toRemitOf(v.data);
+  const out = [`Arrêt de caisse du ${formatDate(v.day)} — ${company.name}`];
+  for (const l of closingLines(v.data)) out.push(`${l.kind === "sub" ? "   " : ""}${l.label} : ${money(l.amount)}`);
+  if (v.remitted != null) {
+    const diff = v.remitted - toRemit;
+    out.push(`Montant remis au patron : ${money(v.remitted)}`);
+    out.push(Math.abs(diff) < 0.005 ? "Écart : aucun (caisse juste)" : `Écart : ${diff < 0 ? "manque" : "surplus"} de ${money(Math.abs(diff))}`);
+  }
+  out.push(`Pour information : ventes à crédit du jour ${money(v.data.creditSales ?? 0)}`);
+  if (v.data.avoirUsed > 0) out.push(`Ventes payées avec un avoir : ${money(v.data.avoirUsed)}`);
+  if (v.note) out.push(`Remarque : ${v.note}`);
+  if (v.userName) out.push(`Arrêté par ${v.userName}${v.createdAt ? ` le ${formatDateTime(v.createdAt)}` : ""}`);
+  return out.join("\n");
+}
+
+/** Arrêt de caisse imprimé (ticket 80 mm). */
+export function printClosing(company: Company, v: ClosingView) {
   const money = (n: number) => esc(formatCurrency(n, company.currency || "XOF"));
-  const counts = DENOMINATIONS.filter((d) => (c.counts[d.key] ?? 0) > 0)
-    .map((d) => `<div class="row"><span>${d.kind} ${d.value.toLocaleString("fr-FR")} x ${c.counts[d.key]}</span><span>${money(d.value * c.counts[d.key])}</span></div>`)
+  const toRemit = toRemitOf(v.data);
+  const rows = closingLines(v.data)
+    .map((l) =>
+      l.kind === "total"
+        ? `<div class="sep"></div><div class="row big"><span>${esc(l.label)}</span><span>${money(l.amount)}</span></div>`
+        : `<div class="row${l.kind === "main" ? " b" : ""}"${l.kind === "sub" ? ' style="padding-left:10px"' : ""}><span>${esc(l.label)}</span><span>${money(l.amount)}</span></div>`
+    )
     .join("");
-  const det = c.details;
-  const methods = (det?.byMethod ?? []).map((l) => `<div class="row"><span>${esc(paymentLabel(l.method))}</span><span>${money(l.total)}</span></div>`).join("");
-  const diff = c.difference;
+  const counts = DENOMINATIONS.filter((d) => (v.counts?.[d.key] ?? 0) > 0)
+    .map((d) => `<div class="row"><span>${d.kind} ${d.value.toLocaleString("fr-FR")} x ${v.counts![d.key]}</span><span>${money(d.value * v.counts![d.key])}</span></div>`)
+    .join("");
+  const diff = v.remitted != null ? Math.round((v.remitted - toRemit) * 100) / 100 : null;
   printHtml(
     ticket(
       company,
-      "ARRÊT DE COMPTE",
-      `<div>Journée du ${esc(formatDate(c.dayStart))}</div>
-  <div>Arrêté le ${esc(formatDateTime(c.createdAt))} par ${esc(c.userName)}</div>
+      "ARRÊT DE CAISSE",
+      `<div>Journée du ${esc(formatDate(v.day))}</div>
+  ${v.userName ? `<div>Arrêté par ${esc(v.userName)}${v.createdAt ? ` le ${esc(formatDateTime(v.createdAt))}` : ""}</div>` : ""}
   <div class="sep"></div>
-  <div class="b">CASH REMIS (tout l'argent entré)</div>
-  ${methods || "<div>Aucun encaissement</div>"}
-  <div class="row big"><span>TOTAL</span><span>${money(c.totalCollected)}</span></div>
-  ${
-    det
-      ? `<div class="row"><span>dont ventes</span><span>${money(det.totals.sales)}</span></div>
-  <div class="row"><span>dont crédits payés</span><span>${money(det.totals.debts)}</span></div>
-  <div class="row"><span>dont avoirs déposés</span><span>${money(det.totals.deposits)}</span></div>
-  ${det.totals.refunds > 0 ? `<div class="row"><span>moins avoirs rendus</span><span>- ${money(det.totals.refunds)}</span></div>` : ""}
-  ${det.avoirUsed > 0 ? `<div class="row"><span>(ventes payées par avoir : ${money(det.avoirUsed)})</span></div>` : ""}`
-      : ""
-  }
+  ${rows}
+  <div>Pour information : ventes à crédit du jour ${money(v.data.creditSales ?? 0)}</div>
+  ${v.data.avoirUsed > 0 ? `<div>Ventes payées avec un avoir : ${money(v.data.avoirUsed)}</div>` : ""}
   <div class="sep"></div>
-  <div class="b">BILLETS ET PIÈCES COMPTÉS</div>
-  ${counts || "<div>Aucun</div>"}
-  <div class="row b"><span>Espèces comptées</span><span>${money(c.countedCash)}</span></div>
-  ${
-    det && (det.cash.expenses || det.cash.supplierPaid || det.cash.refunds)
-      ? `<div class="row"><span>Espèces reçues</span><span>${money(det.cash.received)}</span></div>
-  ${det.cash.expenses ? `<div class="row"><span>- Dépenses</span><span>${money(det.cash.expenses)}</span></div>` : ""}
-  ${det.cash.supplierPaid ? `<div class="row"><span>- Fournisseurs (espèces)</span><span>${money(det.cash.supplierPaid)}</span></div>` : ""}
-  ${det.cash.refunds ? `<div class="row"><span>- Avoirs rendus (espèces)</span><span>${money(det.cash.refunds)}</span></div>` : ""}`
-      : ""
-  }
-  <div class="row b"><span>Espèces attendues</span><span>${money(c.expectedCash)}</span></div>
-  <div class="row big"><span>${Math.abs(diff) < 0.005 ? "ÉCART" : diff < 0 ? "MANQUE" : "SURPLUS"}</span><span>${money(Math.abs(diff))}</span></div>
-  ${c.note ? `<div class="sep"></div><div>Note : ${esc(c.note)}</div>` : ""}
-  <div class="sign"><span>Caissier</span><span>Gérant</span></div>`
+  <div class="b">REMISE AU PATRON</div>
+  ${counts ? `<div>Billets et pièces comptés :</div>${counts}` : ""}
+  <div class="row b"><span>Montant remis</span><span>${v.remitted != null ? money(v.remitted) : "______________"}</span></div>
+  ${diff != null ? `<div class="row big"><span>${Math.abs(diff) < 0.005 ? "ÉCART" : diff < 0 ? "MANQUE" : "SURPLUS"}</span><span>${money(Math.abs(diff))}</span></div>` : ""}
+  ${v.note ? `<div class="sep"></div><div>Remarque : ${esc(v.note)}</div>` : ""}
+  <div class="sign"><span>Caissier</span><span>Patron</span></div>`
     )
   );
+}
+
+/** Vue d'un arrêt enregistré (historique, réimpression). */
+export function closingView(c: CashClosing): ClosingView | null {
+  if (!c.details) return null;
+  return { day: c.dayStart, data: c.details, remitted: c.countedCash, counts: c.counts, note: c.note, userName: c.userName, createdAt: c.createdAt };
 }

@@ -443,6 +443,7 @@ model SaleItem {
   unitFactor Float  @default(1) // nb d'unités de base par unité de vente
   // Vente à la longueur (tôles) : longueur d'une feuille en m. quantity = nb de feuilles, unitFactor = pieceLength.
   pieceLength Float?
+  color       String? // couleur demandée par le client (tôles), facultative
   unitPrice Float
   discount  Float   @default(0)
   // Rabais de tarif : écart avec le prix de vente normal (tarif grossiste/revendeur, prix plus bas)
