@@ -221,7 +221,7 @@ export default function SalesPosPage() {
   const matches = useMemo(() => {
     // Recherche tolérante : fautes, abréviations, accents, mots dans le désordre
     if (!products || !search.trim()) return [];
-    return searchProducts(products, search).slice(0, 8);
+    return searchProducts(products, search).slice(0, 10);
   }, [products, search]);
 
   function addToCart(product: Product) {
