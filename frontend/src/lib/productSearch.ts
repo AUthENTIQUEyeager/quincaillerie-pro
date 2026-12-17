@@ -1,22 +1,28 @@
 // Recherche d'articles tolérante : accents, majuscules, fautes de frappe, abréviations, ordre des mots.
 // Exemples : « pein bl » -> Peinture blanche ; « cimen 50 » -> Sac de ciment 50kg ;
-// « marto » -> Marteau ; « tvis cruci » -> Tournevis cruciforme ; « pnt » -> Peinture.
+// « marto » -> Marteau ; « tvis cruci » -> Tournevis cruciforme ; « tol 10/10 » -> TOL 10/10.
+//
+// Les dimensions restent d'un seul tenant (« 10/10 », « 4,5 », « 0.35 ») : « tol 10/10 » ne doit pas
+// sortir « TOL 8/10 » avant « TOL 10/10 ». « 10 sur 10 » est compris comme « 10/10 ».
 
-/** Minuscules sans accents ni ponctuation, chiffres et lettres séparés (« 50kg » -> « 50 kg »). */
+/** Minuscules sans accents ; « 4,5 » -> « 4.5 », « 10 sur 10 » -> « 10/10 », « 10 / 10 » -> « 10/10 ». */
 export function normalizeText(s: string): string {
   return s
     .normalize("NFD")
     .replace(/[̀-ͯ]/g, "")
     .toLowerCase()
-    .replace(/(\d)([a-z])/g, "$1 $2")
-    .replace(/([a-z])(\d)/g, "$1 $2")
-    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/(\d)\s*,\s*(\d)/g, "$1.$2")
+    .replace(/(\d)\s*(?:\/|sur)\s*(\d)/g, "$1/$2")
     .trim();
 }
 
+/** Mots : suites de lettres, ou nombres avec leurs séparateurs (10/10, 4.5). « 50kg » -> « 50 », « kg ». */
 function words(s: string): string[] {
-  return normalizeText(s).split(" ").filter(Boolean);
+  return normalizeText(s).match(/[a-z]+|\d+(?:[./]\d+)*/g) ?? [];
 }
+
+const isNumber = (t: string) => /^\d/.test(t);
+const digitsOnly = (t: string) => t.replace(/\D/g, "");
 
 // Distance d'édition (fautes de frappe), arrêtée dès qu'elle dépasse max
 function editDistance(a: string, b: string, max: number): number {
@@ -46,8 +52,15 @@ function isAbbreviation(t: string, w: string): boolean {
 // Note d'un mot tapé face à un mot de l'article (0 = aucun rapport)
 function tokenScore(t: string, w: string): number {
   if (w === t) return 100;
+  if (isNumber(t) || isNumber(w)) {
+    if (!isNumber(t) || !isNumber(w)) return 0;
+    // « 10 » trouve « 10/10 » ou « 10.5 », mais pas « 100 » ; « 1010 » trouve « 10/10 »
+    if (w.startsWith(t + "/") || w.startsWith(t + ".")) return 70;
+    if (digitsOnly(t).length >= 3 && digitsOnly(w) === digitsOnly(t)) return 90;
+    if (w.endsWith("/" + t)) return 25; // « 10 » dans « 8/10 » : possible, mais loin derrière
+    return 0;
+  }
   if (w.startsWith(t)) return 85;
-  if (/^\d+$/.test(t)) return 0; // les nombres doivent correspondre exactement ou par le début
   if (t.length >= 3 && w.includes(t)) return 65;
   if (isAbbreviation(t, w)) return 45;
   if (t.length >= 4) {
@@ -60,20 +73,51 @@ function tokenScore(t: string, w: string): number {
 
 /** Note d'un texte pour une recherche ; 0 si un des mots tapés ne correspond à rien. */
 export function searchScore(query: string, haystack: string): number {
+  const score = scoreWords(words(query), haystack);
+  if (score) return score;
+  // « tol 10 10 » tapé avec un espace : on essaie aussi « tol 10/10 »
   const q = words(query);
+  const merged: string[] = [];
+  for (const t of q) {
+    const last = merged[merged.length - 1];
+    if (last && isNumber(last) && isNumber(t) && !last.includes("/") && !t.includes("/")) merged[merged.length - 1] = `${last}/${t}`;
+    else merged.push(t);
+  }
+  return merged.length < q.length ? scoreWords(merged, haystack) : 0;
+}
+
+function scoreWords(q: string[], haystack: string): number {
   if (!q.length) return 1;
   const ws = words(haystack);
-  // Saisie collée (« peinturebla ») : on tente aussi le texte entier sans espaces
-  const joined = ws.join("");
+  // Chaque mot de l'article ne sert qu'une fois (« 10 10 » demande deux « 10 »).
+  // Les mots tapés les plus longs choisissent d'abord.
+  const used = new Set<number>();
   let total = 0;
-  for (const t of q) {
+  for (const t of [...q].sort((a, b) => b.length - a.length)) {
     let best = 0;
-    for (const w of ws) best = Math.max(best, tokenScore(t, w));
-    if (!best && t.length >= 4 && joined.includes(t)) best = 40;
+    let bestIdx = -1;
+    ws.forEach((w, i) => {
+      if (used.has(i)) return;
+      const sc = tokenScore(t, w);
+      if (sc > best) {
+        best = sc;
+        bestIdx = i;
+      }
+    });
+    // Saisie collée (« peinturebla ») : on tente aussi le texte entier sans espaces
+    if (!best && !isNumber(t) && t.length >= 4 && ws.join("").includes(t)) best = 40;
     if (!best) return 0;
+    if (bestIdx >= 0) used.add(bestIdx);
     total += best;
   }
-  return total;
+  // Mots tapés dans le bon ordre et collés dans le nom (« tol 10/10 » dans « TOL 10/10 ») : bonus
+  const nq = q.join(" ");
+  const nh = ws.join(" ");
+  if (nh === nq) total += 300;
+  else if (nh.startsWith(nq)) total += 150;
+  else if (` ${nh} `.includes(` ${nq} `)) total += 100;
+  // Les mots de l'article qui ne correspondent à rien éloignent un peu le résultat
+  return total - (ws.length - used.size) * 2;
 }
 
 interface Searchable {
@@ -95,8 +139,8 @@ export function searchProducts<T extends Searchable>(products: T[], query: strin
     .map((p) => {
       // Le nom compte le plus ; SKU, famille et marque aident aussi
       const nameScore = searchScore(q, p.name);
-      const otherScore = searchScore(q, [p.name, p.sku, p.barcode ?? "", p.category?.name ?? "", p.brand?.name ?? ""].join(" "));
-      return { p, score: nameScore ? nameScore + 10 : otherScore };
+      const otherScore = nameScore ? 0 : searchScore(q, [p.name, p.sku, p.barcode ?? "", p.category?.name ?? "", p.brand?.name ?? ""].join(" "));
+      return { p, score: nameScore ? nameScore + 50 : otherScore };
     })
     .filter((x) => x.score > 0)
     .sort((a, b) => b.score - a.score || a.p.name.length - b.p.name.length)
