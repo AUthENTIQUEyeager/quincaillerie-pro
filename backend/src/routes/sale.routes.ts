@@ -103,12 +103,15 @@ const saleSchema = z.object({
     .array(
       z.object({
         // AVOIR : payé avec l'argent déposé d'avance par le client
-        method: z.enum(["ESPECES", "MOBILE_MONEY", "CARTE", "VIREMENT", "AVOIR"]),
+        // ECHANGE : payé avec la valeur de produits rapportés (voir returnId)
+        method: z.enum(["ESPECES", "MOBILE_MONEY", "CARTE", "VIREMENT", "AVOIR", "ECHANGE"]),
         amount: z.number().positive(),
       })
     )
     .max(10)
     .optional(),
+  // Échange : retour de produits dont la valeur paie (une partie de) cette vente
+  returnId: z.string().optional().nullable(),
 });
 
 router.get(
@@ -242,6 +245,14 @@ router.post(
       if (!owner) throw new AppError("Client introuvable.", 404);
       if (owner.credit < avoirAmount - 0.005) throw new AppError("Le paiement par avoir dépasse l'avoir du client.", 400);
     }
+    // Échange : jamais plus que la valeur restante du retour (revérifié dans la transaction)
+    const exchangeAmount = Math.round(paymentLines.filter((p) => p.method === "ECHANGE").reduce((s, p) => s + p.amount, 0) * 100) / 100;
+    if (exchangeAmount > 0) {
+      if (!data.returnId) throw new AppError("Échange : retour de produits manquant.", 400);
+      const ret = await prisma.saleReturn.findFirst({ where: { id: data.returnId, companyId } });
+      if (!ret) throw new AppError("Retour de produits introuvable.", 404);
+      if (ret.remaining < exchangeAmount - 0.005) throw new AppError("L'échange dépasse la valeur des produits rapportés.", 400);
+    }
     const distinctMethods = [...new Set(paymentLines.map((p) => p.method))];
     const paymentMethod = distinctMethods.length > 1 ? "MIXTE" : distinctMethods[0] ?? data.paymentMethod;
 
@@ -335,8 +346,22 @@ router.post(
         // Détail des paiements par mode (avec ou sans client enregistré)
         if (paymentLines.length) {
           await tx.salePayment.createMany({
-            data: paymentLines.map((p) => ({ companyId, saleId: created.id, method: p.method, amount: p.amount })),
+            data: paymentLines.map((p) => ({
+              companyId,
+              saleId: created.id,
+              method: p.method,
+              amount: p.amount,
+              returnId: p.method === "ECHANGE" ? data.returnId : null,
+            })),
           });
+        }
+
+        if (exchangeAmount > 0 && data.returnId) {
+          const ok = await tx.saleReturn.updateMany({
+            where: { id: data.returnId, companyId, remaining: { gte: exchangeAmount - 0.005 } },
+            data: { remaining: { decrement: exchangeAmount }, usedInSales: { increment: exchangeAmount } },
+          });
+          if (ok.count !== 1) throw new AppError("L'échange dépasse la valeur des produits rapportés.", 400);
         }
 
         if (avoirAmount > 0 && data.customerId) {
@@ -400,6 +425,9 @@ router.post(
     // Un devis n'a jamais touché au stock : l'« annuler » ferait remonter le stock à tort.
     if (sale.type !== "VENTE") throw new AppError("Seules les ventes peuvent être annulées.", 400);
     if (sale.status !== "VALIDEE") throw new AppError("Cette vente ne peut plus être annulée.", 400);
+    if (sale.items.some((it) => it.returnedQty > 0)) {
+      throw new AppError("Des produits de cette vente ont déjà été rapportés : elle ne peut plus être annulée.", 400);
+    }
 
     // Ventes faites avec le bordereau : le stock est « réservé » tant que rien n'a été remis.
     // Les ventes plus anciennes (sans n° de bordereau) n'ont pas de réservation.
@@ -430,6 +458,12 @@ router.post(
         await tx.stockMovement.create({
           data: { productId: item.productId, storeId: sale.storeId, type: "RETOUR", quantity: baseQty, reference: sale.number, userId: req.auth!.userId },
         });
+      }
+      // Vente payée par un échange : la valeur des produits rapportés redevient disponible
+      for (const p of sale.salePayments) {
+        if (p.method === "ECHANGE" && p.returnId) {
+          await tx.saleReturn.update({ where: { id: p.returnId }, data: { remaining: { increment: p.amount }, usedInSales: { decrement: p.amount } } });
+        }
       }
       if (sale.customerId) {
         await tx.customer.update({ where: { id: sale.customerId }, data: { balance: { decrement: Math.max(sale.totalAmount - sale.paidAmount, 0) } } });

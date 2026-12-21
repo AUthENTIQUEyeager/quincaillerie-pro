@@ -30,6 +30,7 @@ model Company {
   activities    String? // texte libre : activités affichées sous le nom de l'entreprise sur les bordereaux
   slogan        String? // devise de l'entreprise, affichée sous le logo des bordereaux
   deliveryCounter Int   @default(0) // dernier n° de bordereau attribué (séquentiel par entreprise)
+  cashClosedAt    DateTime? // heure du dernier arrêt de compte : les opérations suivantes vont dans le compte suivant
   city          String? // ville affichée devant la date des documents (ex. Bobo-Dioulasso)
   docTitle      String? // titre de l'en-tête des documents (ex. SECTION MATERIAUX DE CONSTRUCTION) ; à défaut le nom
   docFooter     String? // pied de page des documents : RCCM, IFU, compte bancaire...
@@ -427,6 +428,7 @@ model Sale {
   payments     CustomerPayment[]
   salePayments SalePayment[]
   deliveries   Delivery[]
+  returns      SaleReturn[]
 
   @@unique([companyId, deliveryNumber])
   @@unique([companyId, number]) // le n° de vente est unique dans chaque entreprise
@@ -450,6 +452,48 @@ model SaleItem {
   priceDiscount Float @default(0)
   total     Float
   deliveredQty Float @default(0) // quantité déjà remise au client (dans `unit`)
+  returnedQty  Float @default(0) // quantité rapportée par le client (retour / échange, dans `unit`)
+}
+
+// Retour de produits par un client (pour un échange, un remboursement ou un avoir)
+model SaleReturn {
+  id          String   @id @default(cuid())
+  companyId   String
+  saleId      String   // vente d'origine
+  sale        Sale     @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  storeId     String
+  customerId  String?
+  number      String   // R-2026-00001
+  userId      String
+  userName    String?
+  total       Float    // valeur des produits rapportés (prix réellement payé, rabais compris)
+  debtReduced Float    @default(0) // part déduite de la dette du client sur la vente d'origine
+  remaining   Float    // valeur encore à utiliser (échange) ; 0 une fois réglé
+  usedInSales Float    @default(0) // utilisé pour payer de nouveaux produits (échange)
+  refunded    Float    @default(0) // rendu au client en argent
+  refundMethod String? // ESPECES, MOBILE_MONEY...
+  toAvoir     Float    @default(0) // mis sur l'avoir du client
+  settledAt   DateTime? // date du remboursement / de la mise en avoir
+  note        String?
+  createdAt   DateTime @default(now())
+  items       SaleReturnItem[]
+
+  @@unique([companyId, number])
+  @@index([companyId, createdAt])
+  @@index([companyId, settledAt])
+}
+
+model SaleReturnItem {
+  id         String     @id @default(cuid())
+  returnId   String
+  saleReturn SaleReturn @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  saleItemId String
+  productId  String
+  quantity   Float      // dans l'unité de la vente d'origine (feuilles, sacs...)
+  baseQty    Float      // en unité de base (remis en stock)
+  unitValue  Float      // valeur d'une unité rapportée
+  total      Float
+  damaged    Boolean    @default(false) // abîmé : pas remis en stock
 }
 
 model CustomerPayment {
@@ -616,8 +660,9 @@ model SalePayment {
   companyId String
   saleId    String
   sale      Sale     @relation(fields: [saleId], references: [id], onDelete: Cascade)
-  method    String   // ESPECES, MOBILE_MONEY, CARTE, VIREMENT
+  method    String   // ESPECES, MOBILE_MONEY, CARTE, VIREMENT, AVOIR, ECHANGE
   amount    Float
+  returnId  String?  // ECHANGE : retour de produits utilisé pour payer
   createdAt DateTime @default(now())
 
   @@index([saleId])

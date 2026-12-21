@@ -16,7 +16,7 @@ interface Daily {
   totals: {
     salesCount: number; revenue: number; cancelledCount: number; quotesCount: number;
     collectedOnSales: number; newCustomerDebt: number; debtCollected: number; totalCollected: number;
-    depositsIn?: number; depositsRefunded?: number; paidByAvoir?: number;
+    depositsIn?: number; depositsRefunded?: number; paidByAvoir?: number; returnsRefunded?: number; paidByExchange?: number;
     purchases: number; supplierPaid: number; expenses: number; cashBalance: number; result: number;
   };
   collectedByMethod: { method: string; total: number }[];
@@ -129,6 +129,8 @@ export function DailyJournalTab() {
                 ["Avoirs déposés par les clients", data.totals.depositsIn ?? 0],
                 ["Avoirs remboursés aux clients", data.totals.depositsRefunded ?? 0],
                 ["Ventes payées avec un avoir (déjà encaissé)", data.totals.paidByAvoir ?? 0],
+                ["Produits rapportés remboursés aux clients", data.totals.returnsRefunded ?? 0],
+                ["Ventes payées par un échange (produits rapportés)", data.totals.paidByExchange ?? 0],
                 ["Nouvelles dettes clients (reste à payer)", data.totals.newCustomerDebt],
                 ["Achats du jour", data.totals.purchases],
                 ["Payé aux fournisseurs", data.totals.supplierPaid],

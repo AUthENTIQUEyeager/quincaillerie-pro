@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Search, ShoppingCart, UserPlus, Printer, Plus, X, BookOpen, HandCoins, PiggyBank, Wallet, Calculator } from "lucide-react";
+import { Search, ShoppingCart, UserPlus, Printer, Plus, X, BookOpen, HandCoins, PiggyBank, Wallet, Calculator, RotateCcw } from "lucide-react";
 import { api } from "@/lib/api";
 import { searchProducts } from "@/lib/productSearch";
 import { useAuthStore } from "@/store/authStore";
@@ -17,6 +17,7 @@ import { PosCreditsTab } from "@/components/pos/PosCreditsTab";
 import { PosCatalogTab } from "@/components/pos/PosCatalogTab";
 import { PosAvoirsTab } from "@/components/pos/PosAvoirsTab";
 import { PosCashTab, PosClosingTab } from "@/components/pos/PosCashTabs";
+import { ReturnDialog, type ExchangeCredit } from "@/components/pos/ReturnDialog";
 import toast from "react-hot-toast";
 import type { Product, Store, Customer, Sale, Company } from "@/types";
 
@@ -36,7 +37,7 @@ const TABS: { key: PosTab; label: string; icon: typeof ShoppingCart; help: strin
   { key: "credits", label: "Crédits", icon: HandCoins, help: "Encaisser les dettes des clients et suivre qui doit combien." },
   { key: "avoirs", label: "Avoirs", icon: PiggyBank, help: "Argent déposé d'avance par un client : il s'ajoute à son avoir, et il choisit ses articles plus tard." },
   { key: "cash", label: "Cash remis", icon: Wallet, help: "Tout l'argent entré dans la caisse aujourd'hui : ventes, crédits payés et avoirs déposés." },
-  { key: "arret", label: "Arrêt de compte", icon: Calculator, help: "Fin de journée : montant à remettre au patron, montant remis et écart ; clôturer, copier ou imprimer l'arrêt." },
+  { key: "arret", label: "Arrêt de compte", icon: Calculator, help: "Compte depuis le dernier arrêt : montant à remettre, montant remis et écart. Le gérant confirme l'arrêt : les ventes suivantes vont dans le compte du lendemain." },
   { key: "catalogue", label: "Catalogue", icon: BookOpen, help: "Consulter les prix de chaque article et l'ajouter à la vente en un clic." },
 ];
 
@@ -180,6 +181,10 @@ export default function SalesPosPage() {
   const [momoText, setMomoText] = useState("");
   // Payer avec l'avoir du client (argent déposé d'avance)
   const [useAvoir, setUseAvoir] = useState(false);
+  // Échange : valeur de produits rapportés qui paie cette vente ; le surplus est rendu ou mis en avoir
+  const [returnOpen, setReturnOpen] = useState(false);
+  const [exchange, setExchange] = useState<ExchangeCredit | null>(null);
+  const [surplusMode, setSurplusMode] = useState<"ESPECES" | "MOBILE_MONEY" | "AVOIR">("ESPECES");
   const [tenderedText, setTenderedText] = useState("");
   const [note, setNote] = useState("");
   // Identité du client à crédit quand aucun client n'est sélectionné (créé à la validation)
@@ -333,10 +338,12 @@ export default function SalesPosPage() {
   const canSellBelowMinimum = role === "PROPRIETAIRE" || role === "GERANT" || role === "SUPER_ADMIN";
   const needsApproval = belowMinimum && !canSellBelowMinimum;
 
-  // Avoir du client : utilisé en premier, jusqu'au net à payer
+  // Échange (produits rapportés) d'abord, puis avoir du client, jusqu'au net à payer
+  const exchangeUsed = saleType === "VENTE" && exchange ? round2(Math.min(exchange.amount, total)) : 0;
+  const exchangeSurplus = exchange ? round2(exchange.amount - exchangeUsed) : 0;
   const selectedCustomer = customers?.find((c) => c.id === customerId);
   const availableAvoir = selectedCustomer?.credit ?? 0;
-  const avoirUsed = saleType === "VENTE" && useAvoir && availableAvoir > 0.005 ? round2(Math.min(availableAvoir, total)) : 0;
+  const avoirUsed = saleType === "VENTE" && useAvoir && availableAvoir > 0.005 ? round2(Math.min(availableAvoir, Math.max(total - exchangeUsed, 0))) : 0;
 
   // Paiement : avoir + espèces + mobile money ; le reste est à crédit
   const cash = parseNum(cashText);
@@ -345,14 +352,14 @@ export default function SalesPosPage() {
   const hasInvalidAmount = [cash, momo, tendered].some((v) => v !== null && !Number.isFinite(v));
   const cashNum = cash !== null && Number.isFinite(cash) ? cash : 0;
   const momoNum = momo !== null && Number.isFinite(momo) ? momo : 0;
-  const paidSum = round2(avoirUsed + cashNum + momoNum);
+  const paidSum = round2(exchangeUsed + avoirUsed + cashNum + momoNum);
   const remaining = round2(total - paidSum);
   const overpaid = paidSum > total + 0.0001;
   const tenderedNum = tendered !== null && Number.isFinite(tendered) ? tendered : 0;
   const change = tenderedNum > 0 ? round2(tenderedNum - cashNum) : 0;
   const tenderedShort = tenderedNum > 0 && tenderedNum < cashNum - 0.001;
   function payAll(mode: "CASH" | "MOMO" | "CREDIT") {
-    const due = round2(Math.max(total - avoirUsed, 0));
+    const due = round2(Math.max(total - exchangeUsed - avoirUsed, 0));
     setCashText(mode === "CASH" && due > 0 ? numText(due) : "");
     setMomoText(mode === "MOMO" && due > 0 ? numText(due) : "");
     if (mode !== "CASH") setTenderedText("");
@@ -367,6 +374,8 @@ export default function SalesPosPage() {
     setCart([]);
     setCustomerId("");
     setUseAvoir(false);
+    setExchange(null);
+    setSurplusMode("ESPECES");
     setCashText("");
     setMomoText("");
     setTenderedText("");
@@ -402,6 +411,7 @@ export default function SalesPosPage() {
         saleType === "DEVIS"
           ? []
           : [
+              { method: "ECHANGE", amount: exchangeUsed },
               { method: "AVOIR", amount: avoirUsed },
               { method: "ESPECES", amount: cashNum },
               { method: "MOBILE_MONEY", amount: momoNum },
@@ -420,9 +430,19 @@ export default function SalesPosPage() {
         note: note.trim() || null,
         paidAmount: lines.reduce((sum, l) => sum + l.amount, 0),
         payments: lines,
+        ...(exchangeUsed > 0 && exchange ? { returnId: exchange.returnId } : {}),
         ...(approval ? { approval } : {}),
       };
       const { data } = await api.post<Sale>("/sales", payload);
+      // Échange : la valeur rapportée qui dépasse la vente est rendue au client ou mise en avoir
+      if (saleType === "VENTE" && exchange && exchangeSurplus > 0.005) {
+        try {
+          await api.post(`/returns/${exchange.returnId}/settle`, surplusMode === "AVOIR" ? { mode: "AVOIR", customerId: debtorId ?? exchange.customerId } : { mode: "REMBOURSEMENT", method: surplusMode });
+          toast.success(surplusMode === "AVOIR" ? `${formatCurrency(exchangeSurplus, currency)} mis sur l'avoir du client` : `Rendre ${formatCurrency(exchangeSurplus, currency)} au client`);
+        } catch {
+          toast.error("Le surplus de l'échange n'a pas été réglé : réglez-le dans « Retour / échange ».");
+        }
+      }
       return data;
     },
     onSuccess: async (sale) => {
@@ -434,6 +454,8 @@ export default function SalesPosPage() {
       queryClient.invalidateQueries({ queryKey: ["customers"] });
       queryClient.invalidateQueries({ queryKey: ["accounting-debts"] });
       queryClient.invalidateQueries({ queryKey: ["customer-credit"] });
+      queryClient.invalidateQueries({ queryKey: ["returns-open"] });
+      queryClient.invalidateQueries({ queryKey: ["cash-day"] });
       setReceiptSale(sale);
       setApprovalOpen(false);
       setApprovalEmail("");
@@ -498,6 +520,20 @@ export default function SalesPosPage() {
       {tab === "avoirs" && <PosAvoirsTab onUse={applyCustomerAvoir} />}
       {tab === "cash" && <PosCashTab />}
       {tab === "arret" && <PosClosingTab />}
+      <ReturnDialog
+        open={returnOpen}
+        onOpenChange={setReturnOpen}
+        currency={currency}
+        onExchange={(credit) => {
+          setExchange(credit);
+          setSurplusMode("ESPECES");
+          setSaleType("VENTE");
+          setTab("vente");
+          if (credit.customerId) setCustomerId(credit.customerId);
+          toast.success(`Ajoutez les nouveaux produits : ${formatCurrency(credit.amount, currency)} déjà payés par le retour ${credit.number}.`);
+          setTimeout(() => searchRef.current?.focus(), 50);
+        }}
+      />
       {tab === "catalogue" && <PosCatalogTab products={products ?? []} priceLevel={priceLevel} onAdd={addFromCatalog} />}
 
       <div className={"grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] " + (tab === "vente" ? "" : "hidden")}>
@@ -506,6 +542,11 @@ export default function SalesPosPage() {
           <CardContent className="space-y-4 pt-5">
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-lg font-semibold">{saleType === "DEVIS" ? "Nouveau devis" : "Nouvelle vente"}</h2>
+              <div className="flex items-center gap-2">
+              <Button type="button" size="sm" variant="outline" onClick={() => setReturnOpen(true)} title="Le client rapporte des produits achetés">
+                <RotateCcw className="h-3.5 w-3.5" />
+                Retour / échange
+              </Button>
               <div className="flex rounded-md bg-secondary p-0.5 text-xs">
                 {(["VENTE", "DEVIS"] as const).map((t) => (
                   <button
@@ -517,6 +558,7 @@ export default function SalesPosPage() {
                     {t === "VENTE" ? "Vente" : "Devis"}
                   </button>
                 ))}
+              </div>
               </div>
             </div>
 
@@ -838,6 +880,54 @@ export default function SalesPosPage() {
 
             {saleType === "VENTE" && (
               <>
+                {exchange && (
+                  <div className="space-y-1 rounded-md border border-primary/40 bg-primary/10 p-2 text-sm">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium">
+                        Échange : retour {exchange.number} ({formatCurrency(exchange.amount, currency)})
+                      </span>
+                      <button type="button" onClick={() => setExchange(null)} className="text-xs text-muted-foreground underline" title="Le retour reste enregistré : il pourra être réglé plus tard">
+                        retirer
+                      </button>
+                    </div>
+                    {cart.length > 0 && (
+                      <div className="flex justify-between gap-3 tabular-nums">
+                        <span>Payé par les produits rapportés</span>
+                        <span className="font-semibold text-success">{formatCurrency(exchangeUsed, currency)}</span>
+                      </div>
+                    )}
+                    {cart.length > 0 && exchangeSurplus > 0.005 && (
+                      <div className="space-y-1 border-t border-primary/30 pt-1">
+                        <div className="flex justify-between gap-3 font-semibold tabular-nums text-warning">
+                          <span>Surplus à rendre au client</span>
+                          <span>{formatCurrency(exchangeSurplus, currency)}</span>
+                        </div>
+                        <div className="flex flex-wrap gap-1 text-xs">
+                          {(
+                            [
+                              ["ESPECES", "En espèces"],
+                              ["MOBILE_MONEY", "En mobile money"],
+                              ["AVOIR", "Mettre en avoir"],
+                            ] as const
+                          ).map(([k, label]) => (
+                            <button
+                              key={k}
+                              type="button"
+                              disabled={k === "AVOIR" && !customerId && !exchange.customerId}
+                              onClick={() => setSurplusMode(k)}
+                              className={"rounded-md border px-2 py-1 disabled:opacity-40 " + (surplusMode === k ? "border-primary bg-primary text-primary-foreground" : "border-border")}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {cart.length > 0 && total - exchangeUsed > 0.005 && (
+                      <p className="text-xs font-medium text-warning">Le client paie la différence : {formatCurrency(round2(total - exchangeUsed), currency)}</p>
+                    )}
+                  </div>
+                )}
                 {availableAvoir > 0.005 && (
                   <div className="rounded-md border border-success/40 bg-success/10 p-2 text-sm">
                     <label className="flex items-center gap-2 font-medium">
