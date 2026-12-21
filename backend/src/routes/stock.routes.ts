@@ -12,6 +12,9 @@ function scope(req: any) {
   return req.auth.role === "SUPER_ADMIN" ? {} : { companyId: req.auth.companyId ?? undefined };
 }
 
+// Mouvements manuels qui font toujours baisser le stock
+const OUTGOING_TYPES = new Set(["SORTIE", "DOMMAGE"]);
+
 async function assertStoreInCompany(req: any, storeId: string) {
   const store = await prisma.store.findFirst({ where: { id: storeId, ...scope(req) } });
   if (!store) throw new AppError("Dépôt introuvable pour cette entreprise.", 404);
@@ -54,7 +57,9 @@ router.get(
       orderBy: { createdAt: "desc" },
       take: 500,
     });
-    res.json(movements);
+    // Les sorties et dommages saisis à la main avant ce correctif étaient enregistrés en positif
+    // alors qu'ils avaient bien fait baisser le stock : on les affiche avec leur vrai signe.
+    res.json(movements.map((m) => (OUTGOING_TYPES.has(m.type) ? { ...m, quantity: -Math.abs(m.quantity) } : m)));
   })
 );
 
@@ -75,7 +80,7 @@ router.post(
     const product = await prisma.product.findFirst({ where: { id: data.productId, ...scope(req) } });
     if (!product) throw new AppError("Produit introuvable.", 404);
 
-    const delta = data.type === "SORTIE" || data.type === "DOMMAGE" ? -Math.abs(data.quantity) : Math.abs(data.quantity);
+    const delta = OUTGOING_TYPES.has(data.type) ? -Math.abs(data.quantity) : Math.abs(data.quantity);
 
     const result = await prisma.$transaction(async (tx) => {
       const stock = await tx.stock.upsert({
@@ -89,7 +94,7 @@ router.post(
           productId: data.productId,
           storeId: data.storeId,
           type: data.type,
-          quantity: data.quantity,
+          quantity: delta, // variation réelle du stock (négative pour une sortie)
           reason: data.reason,
           userId: req.auth!.userId,
         },
