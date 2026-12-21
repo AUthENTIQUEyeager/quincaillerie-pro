@@ -8,7 +8,7 @@ import { Input, Label } from "@/components/ui/input";
 import { Card, CardContent } from "@/components/ui/card";
 import { EmptyState } from "@/components/common/EmptyState";
 import { formatCurrency, formatDate, formatDateTime, paymentLabel } from "@/lib/utils";
-import { MOVE_LABELS, closingView, printClosing, todayLocal, type CashClosing } from "@/lib/cash";
+import { MOVE_LABELS, closingView, periodText, printClosing, todayLocal, type CashClosing } from "@/lib/cash";
 import type { Company } from "@/types";
 
 interface AvoirsData {
@@ -147,7 +147,7 @@ export function ClosingsTab() {
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                    <th className="px-4 py-3 font-medium">Journée</th>
+                    <th className="px-4 py-3 font-medium">Arrêt / période</th>
                     <th className="px-3 py-3 font-medium">Fait par</th>
                     <th className="px-3 py-3 text-right font-medium">Cash remis</th>
                     <th className="px-3 py-3 text-right font-medium">À remettre</th>
@@ -160,8 +160,8 @@ export function ClosingsTab() {
                   {data.map((c) => (
                     <tr key={c.id} className="border-b border-border last:border-0">
                       <td className="px-4 py-3">
-                        <p className="whitespace-nowrap font-medium">{formatDate(c.dayStart)}</p>
-                        <p className="whitespace-nowrap text-xs text-muted-foreground">arrêté {formatDateTime(c.createdAt)}</p>
+                        <p className="whitespace-nowrap font-medium">{formatDate(c.createdAt)}</p>
+                        <p className="whitespace-nowrap text-xs text-muted-foreground">{periodText({ from: c.dayStart, to: c.dayEnd })}</p>
                       </td>
                       <td className="whitespace-nowrap px-3 py-3">{c.userName}</td>
                       <td className="px-3 py-3 text-right font-semibold tabular-nums">{money(c.totalCollected)}</td>

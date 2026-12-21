@@ -190,7 +190,7 @@ router.get(
       }),
     ]);
     // Règlements de crédit uniquement (un paiement fait au moment de la vente est déjà dans la vente)
-    const debtPayments = custPayments.filter((p) => p.method !== "AVOIR" && !(p.sale && Math.abs(p.createdAt.getTime() - p.sale.createdAt.getTime()) < 5000));
+    const debtPayments = custPayments.filter((p) => p.method !== "AVOIR" && p.method !== "ECHANGE" && !(p.sale && Math.abs(p.createdAt.getTime() - p.sale.createdAt.getTime()) < 5000));
 
     const valid = sales.filter((s) => s.type === "VENTE" && s.status === "VALIDEE");
     const revenue = valid.reduce((s, x) => s + x.totalAmount, 0);
@@ -222,6 +222,8 @@ router.get(
         debtCollected: cashDay.totals.debts,
         depositsIn: cashDay.totals.deposits,
         depositsRefunded: cashDay.totals.refunds,
+        returnsRefunded: cashDay.totals.returns,
+        paidByExchange: cashDay.exchangeUsed,
         paidByAvoir: cashDay.avoirUsed,
         totalCollected: cashDay.totals.total,
         purchases: purchasesTotal,

@@ -130,6 +130,24 @@ export interface SaleItem {
   priceDiscount?: number; // rabais de tarif (écart avec le prix de vente normal)
   total: number;
   deliveredQty?: number; // quantité déjà remise au client par le magasinier
+  returnedQty?: number; // quantité rapportée par le client (retour / échange)
+}
+
+// Retour de produits (échange, remboursement ou avoir)
+export interface SaleReturn {
+  id: string;
+  number: string;
+  saleId: string;
+  customerId?: string | null;
+  total: number;
+  debtReduced: number;
+  remaining: number;
+  usedInSales: number;
+  refunded: number;
+  refundMethod?: string | null;
+  toAvoir: number;
+  createdAt: string;
+  sale?: { number: string; deliveryNumber?: number | null; customer?: { id?: string; name: string } | null };
 }
 
 export interface SalePayment {

@@ -10,16 +10,18 @@ export interface CashLine {
   debts: number;
   deposits: number;
   refunds: number;
+  returns?: number; // produits rapportés remboursés en argent
   total: number;
 }
 export interface CashDay {
   byMethod: CashLine[];
   totals: Omit<CashLine, "method">;
   avoirUsed: number;
+  exchangeUsed?: number; // ventes payées par un échange (produits rapportés)
   salesCount: number;
   creditSales?: number;
   toRemit?: number;
-  cash: { received: number; expenses: number; supplierPaid: number; refunds: number; expected: number };
+  cash: { received: number; expenses: number; supplierPaid: number; refunds: number; returns?: number; expected: number };
 }
 export interface CashClosing {
   id: string;
@@ -68,6 +70,7 @@ export const MOVE_LABELS: Record<string, string> = {
   UTILISATION: "Achat payé avec l'avoir",
   REMBOURSEMENT: "Remboursé au client",
   ANNULATION: "Vente annulée : avoir rendu",
+  RETOUR: "Produits rapportés mis en avoir",
 };
 
 export const todayLocal = () => {
@@ -145,6 +148,13 @@ export interface ClosingView {
   note?: string | null;
   userName?: string | null;
   createdAt?: string | null;
+  period?: { from: string | Date; to: string | Date }; // compte : depuis l'arrêt précédent jusqu'à cet arrêt
+}
+
+/** « du 20/12 à 18:05 au 21/12 à 18:10 » */
+export function periodText(p: { from: string | Date; to: string | Date }): string {
+  const f = (d: string | Date) => new Date(d).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(" ", " à ");
+  return `du ${f(p.from)} au ${f(p.to)}`;
 }
 
 /** Montant à remettre (anciens arrêts : recalculé à partir du détail). */
@@ -163,6 +173,7 @@ export function closingLines(d: CashDay): { label: string; amount: number; kind:
   lines.push({ label: "+ Crédits payés", amount: d.totals.debts, kind: "plus" });
   lines.push({ label: "+ Avoirs déposés", amount: d.totals.deposits, kind: "plus" });
   if (d.totals.refunds > 0) lines.push({ label: "− Avoirs rendus", amount: d.totals.refunds, kind: "minus" });
+  if ((d.totals.returns ?? 0) > 0) lines.push({ label: "− Retours remboursés", amount: d.totals.returns!, kind: "minus" });
   lines.push({ label: "− Dépenses", amount: d.cash.expenses, kind: "minus" });
   if (d.cash.supplierPaid > 0) lines.push({ label: "− Fournisseurs payés en espèces", amount: d.cash.supplierPaid, kind: "minus" });
   lines.push({ label: "MONTANT À REMETTRE", amount: toRemitOf(d), kind: "total" });
@@ -174,6 +185,7 @@ export function closingText(company: Company, v: ClosingView): string {
   const money = (n: number) => formatCurrency(n, company.currency || "XOF");
   const toRemit = toRemitOf(v.data);
   const out = [`Arrêt de caisse du ${formatDate(v.day)} — ${company.name}`];
+  if (v.period) out.push(`Période : ${periodText(v.period)}`);
   for (const l of closingLines(v.data)) out.push(`${l.kind === "sub" ? "   " : ""}${l.label} : ${money(l.amount)}`);
   if (v.remitted != null) {
     const diff = v.remitted - toRemit;
@@ -206,7 +218,8 @@ export function printClosing(company: Company, v: ClosingView) {
     ticket(
       company,
       "ARRÊT DE CAISSE",
-      `<div>Journée du ${esc(formatDate(v.day))}</div>
+      `<div>Arrêt du ${esc(formatDate(v.day))}</div>
+  ${v.period ? `<div>Période : ${esc(periodText(v.period))}</div>` : ""}
   ${v.userName ? `<div>Arrêté par ${esc(v.userName)}${v.createdAt ? ` le ${esc(formatDateTime(v.createdAt))}` : ""}</div>` : ""}
   <div class="sep"></div>
   ${rows}
@@ -226,5 +239,14 @@ export function printClosing(company: Company, v: ClosingView) {
 /** Vue d'un arrêt enregistré (historique, réimpression). */
 export function closingView(c: CashClosing): ClosingView | null {
   if (!c.details) return null;
-  return { day: c.dayStart, data: c.details, remitted: c.countedCash, counts: c.counts, note: c.note, userName: c.userName, createdAt: c.createdAt };
+  return {
+    day: c.createdAt,
+    period: { from: c.dayStart, to: c.dayEnd },
+    data: c.details,
+    remitted: c.countedCash,
+    counts: c.counts,
+    note: c.note,
+    userName: c.userName,
+    createdAt: c.createdAt,
+  };
 }
